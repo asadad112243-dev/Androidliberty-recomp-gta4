@@ -1085,7 +1085,7 @@ public class LauncherActivity extends Activity {
         android.widget.CheckBox thermalGuard = styledCheck("Thermal guard",
                 "Lowers the draw distance before the device starts throttling and restores it "
                         + "after it has cooled down.",
-                perf.getBoolean(PERF_THERMAL_GUARD, false));
+                perf.getBoolean(PERF_THERMAL_GUARD, !LibertyActivity.isAdrenoGpu()));
         panel.addView(thermalGuard, matchWrap(dp(4)));
         android.widget.CheckBox safeMode = styledCheck("Safe mode (for bug reports)",
                 "Turns off the port's speed shortcuts and gameplay tweaks. Slower. If a bug is "
@@ -1221,8 +1221,10 @@ public class LauncherActivity extends Activity {
                         perf.getBoolean(PERF_HALF_DRAW_DISTANCE, false));
                 intent.putExtra(LibertyActivity.EXTRA_GPU_TURBO, perf.getBoolean(PERF_GPU_TURBO, false));
                 intent.putExtra(LibertyActivity.EXTRA_SUSTAINED, perf.getBoolean(PERF_SUSTAINED, false));
-                intent.putExtra(LibertyActivity.EXTRA_THERMAL_GUARD,
-                        perf.getBoolean(PERF_THERMAL_GUARD, false));
+                if (perf.contains(PERF_THERMAL_GUARD)) {
+                    intent.putExtra(LibertyActivity.EXTRA_THERMAL_GUARD,
+                            perf.getBoolean(PERF_THERMAL_GUARD, false));
+                }
                 intent.putExtra(LibertyActivity.EXTRA_SAFE_MODE, perf.getBoolean(PERF_SAFE_MODE, false));
                 intent.putExtra(LibertyActivity.EXTRA_WATER_REFLECTION_INTERVAL,
                         perf.getInt(PERF_WATER_REFLECTIONS, 1));

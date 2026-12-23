@@ -59,7 +59,7 @@ public class LibertyActivity extends SDLActivity {
     private static final String DEFAULT_ARGS_NON_ADRENO = "default_args_non_adreno.txt";
 
     /** True when the GPU is an Adreno (KGSL device present); same test as DriverBridge. */
-    private static boolean isAdrenoGpu() {
+    static boolean isAdrenoGpu() {
         return new File("/dev/kgsl-3d0").exists() || new File("/sys/class/kgsl").exists();
     }
 
@@ -279,9 +279,13 @@ public class LibertyActivity extends SDLActivity {
         arguments.add("--android_gpu_turbo=" + intent.getBooleanExtra(EXTRA_GPU_TURBO, false));
         // Only adds: safe mode can also come from args.txt (scripts/regress.sh --safe).
         if (intent.getBooleanExtra(EXTRA_SAFE_MODE, false)) arguments.add("--gta4_safe_mode=true");
-        arguments.removeIf(a -> a.startsWith("--android_thermal_guard"));
-        arguments.add("--android_thermal_guard="
-                + intent.getBooleanExtra(EXTRA_THERMAL_GUARD, false));
+        // Sent only once the player has saved the launcher's setting; until then
+        // args.txt decides (the non-Adreno profile turns the guard on).
+        if (intent.hasExtra(EXTRA_THERMAL_GUARD)) {
+            arguments.removeIf(a -> a.startsWith("--android_thermal_guard="));
+            arguments.add("--android_thermal_guard="
+                    + intent.getBooleanExtra(EXTRA_THERMAL_GUARD, false));
+        }
         if (intent.getBooleanExtra(EXTRA_HALF_DRAW_DISTANCE, false)) {
             // Fixed: the dynamic controller would lower it further.
             arguments.removeIf(a -> a.startsWith("--gta4_draw_distance_scale")
