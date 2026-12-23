@@ -268,6 +268,21 @@ public class LauncherActivity extends Activity {
         perfParams.topMargin = dp(10);
         left.addView(perfTest, perfParams);
 
+        android.content.SharedPreferences perf = perfTestPreferences();
+        android.widget.CheckBox heating = styledCheck("Heating safety",
+                "When the phone gets hot, draws less far to cool it down.",
+                perf.getBoolean(PERF_THERMAL_GUARD, !LibertyActivity.isAdrenoGpu()));
+        heating.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_THERMAL_GUARD, on).apply());
+        left.addView(heating, matchWrap(dp(10)));
+        android.widget.CheckBox maxFps = styledCheck("Max FPS mode",
+                "480p, no shadows or reflections, short view, less traffic. Expect visual "
+                        + "bugs; do not save the in-game Display menu while this is on.",
+                perf.getBoolean(PERF_MAX_FPS, false));
+        maxFps.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_MAX_FPS, on).apply());
+        left.addView(maxFps, matchWrap(dp(4)));
+
         TextView debugNote = text("The debug log is saved to Android/data/" + getPackageName()
                 + "/files/" + DebugLog.DIRECTORY + "/. Attach the newest one when you open an issue "
                 + "on GitHub.", 11, R.color.picker_muted);
@@ -1034,6 +1049,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_GPU_TURBO = "gpu_turbo";
     private static final String PERF_SUSTAINED = "sustained_performance";
     private static final String PERF_THERMAL_GUARD = "thermal_guard";
+    private static final String PERF_MAX_FPS = "max_fps";
     private static final String PERF_SAFE_MODE = "safe_mode";
     private static final String PERF_WATER_REFLECTIONS = "water_reflection_interval";
     private static final String PERF_OTHER_REFLECTIONS = "other_reflection_interval";
@@ -1082,11 +1098,6 @@ public class LauncherActivity extends Activity {
                         + "(where supported). Cooler, but the peak speed may be lower.",
                 perf.getBoolean(PERF_SUSTAINED, false));
         panel.addView(sustained, matchWrap(dp(4)));
-        android.widget.CheckBox thermalGuard = styledCheck("Thermal guard",
-                "Lowers the draw distance before the device starts throttling and restores it "
-                        + "after it has cooled down.",
-                perf.getBoolean(PERF_THERMAL_GUARD, !LibertyActivity.isAdrenoGpu()));
-        panel.addView(thermalGuard, matchWrap(dp(4)));
         android.widget.CheckBox safeMode = styledCheck("Safe mode (for bug reports)",
                 "Turns off the port's speed shortcuts and gameplay tweaks. Slower. If a bug is "
                         + "gone in safe mode, mention it in your issue.",
@@ -1124,7 +1135,6 @@ public class LauncherActivity extends Activity {
                     .putBoolean(PERF_SHADOWS_OFF, shadows.isChecked())
                     .putBoolean(PERF_GPU_TURBO, turbo.isChecked())
                     .putBoolean(PERF_SUSTAINED, sustained.isChecked())
-                    .putBoolean(PERF_THERMAL_GUARD, thermalGuard.isChecked())
                     .putBoolean(PERF_SAFE_MODE, safeMode.isChecked())
                     .putInt(PERF_WATER_REFLECTIONS, checkedInterval(water, 1000))
                     .putInt(PERF_OTHER_REFLECTIONS, checkedInterval(other, 2000))
@@ -1225,6 +1235,7 @@ public class LauncherActivity extends Activity {
                     intent.putExtra(LibertyActivity.EXTRA_THERMAL_GUARD,
                             perf.getBoolean(PERF_THERMAL_GUARD, false));
                 }
+                intent.putExtra(LibertyActivity.EXTRA_MAX_FPS, perf.getBoolean(PERF_MAX_FPS, false));
                 intent.putExtra(LibertyActivity.EXTRA_SAFE_MODE, perf.getBoolean(PERF_SAFE_MODE, false));
                 intent.putExtra(LibertyActivity.EXTRA_WATER_REFLECTION_INTERVAL,
                         perf.getInt(PERF_WATER_REFLECTIONS, 1));

@@ -55,6 +55,14 @@ These are set on the phone, not by the app:
 `args.txt` is only created on the first launch. After updating the APK, delete `args.txt` in the
 app's data folder (or clear app data) to pick up this profile.
 
+## Launcher switches
+
+- **Heating safety**: the thermal guard. On by default on non-Adreno phones. Turning it off does
+  not disable the phone's own thermal throttling.
+- **Max FPS mode**: 480p, no sun shadows or reflections, half draw distance, traffic and
+  pedestrians at 0.2. Untested on hardware; expect visual bugs. Saving the in-game Display menu
+  while it is on keeps these values after you switch it off.
+
 ## Requirement: Vulkan 1.2
 
 The renderer needs Vulkan 1.2. If the phone's Mali driver only offers 1.1 the game will not start;

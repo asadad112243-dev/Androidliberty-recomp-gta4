@@ -92,6 +92,25 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_SUSTAINED = "perf_sustained";
     /** Launcher "Performance test settings": draw distance follows thermal headroom. */
     static final String EXTRA_THERMAL_GUARD = "perf_thermal_guard";
+    /** Launcher "Max FPS mode": the lightest picture, see {@link #MAX_FPS_ARGUMENTS}. */
+    static final String EXTRA_MAX_FPS = "perf_max_fps";
+    private static final String[] MAX_FPS_ARGUMENTS = {
+            "--gta4_output_height_cap=480",
+            "--gta4_native_upscaler=native",
+            "--gta4_native_anti_aliasing=off",
+            "--gta4_motion_blur=false",
+            "--gta4_draw_distance_scale=0.5",
+            "--gta4_dynamic_draw_distance=false",
+            "--gta4_traffic_density_scale=0.2",
+            "--gta4_parked_car_density_scale=0.2",
+            "--gta4_ped_density_scale=0.2",
+            "--gta4_scenario_ped_density_scale=0.2",
+            "--gta4_reflection_aa=off",
+            "--gta4_native_shadow_interval=0",
+            "--gta4_native_water_reflection_interval=0",
+            "--gta4_native_environment_reflection_interval=0",
+            "--gta4_fps_guard=0",
+    };
     /** Launcher "Performance test settings": the port's shortcuts off (gta4_hack_registry.h). */
     static final String EXTRA_SAFE_MODE = "perf_safe_mode";
     /** Launcher "Performance test settings": reflection intervals in frames. */
@@ -295,6 +314,20 @@ public class LibertyActivity extends SDLActivity {
         }
         arguments.add("--gta4_native_water_reflection_interval=" + water);
         arguments.add("--gta4_native_environment_reflection_interval=" + environment);
+        // The FPS guard sets both reflection intervals itself, which would undo
+        // the launcher's choice.
+        if (water != 1 || environment != 1) {
+            arguments.removeIf(a -> a.startsWith("--gta4_fps_guard="));
+            arguments.add("--gta4_fps_guard=0");
+        }
+        // Last, so it wins over args.txt and the choices above.
+        if (intent.getBooleanExtra(EXTRA_MAX_FPS, false)) {
+            for (String setting : MAX_FPS_ARGUMENTS) {
+                String name = setting.substring(0, setting.indexOf('=') + 1);
+                arguments.removeIf(a -> a.startsWith(name));
+                arguments.add(setting);
+            }
+        }
     }
 
     private void prepareEnvironment() {
