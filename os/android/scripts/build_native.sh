@@ -86,6 +86,8 @@ python "$(cygpath -m "$DIRECT_CALLS")" check "$(cygpath -m "$NM_OUT")" || {
 rm -f "$NM_OUT"
 "$NDK_BIN/llvm-nm" -D --defined-only "$JNILIBS/libmain.so" | grep -E ' SDL_main$' >/dev/null || {
   echo "!! SDL_main is not exported from libmain.so"; exit 1; }
+"$NDK_BIN/llvm-nm" -D --defined-only "$JNILIBS/libmain.so" | grep -E ' Java_com_libertyrecomp_PerformanceHud_nativeStats$' >/dev/null || {
+  echo "!! the on-screen display's native method is not exported from libmain.so"; exit 1; }
 # Every DT_NEEDED entry must be either staged here or a system library.
 for so in "$JNILIBS"/*.so; do
   for need in $("$NDK_BIN/llvm-readelf" -d "$so" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do

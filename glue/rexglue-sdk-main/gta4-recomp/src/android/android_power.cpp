@@ -21,10 +21,12 @@
 // without them the hints are skipped.
 #include <dirent.h>
 #include <dlfcn.h>
+#include <jni.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -61,6 +63,20 @@ REXCVAR_DEFINE_DOUBLE(android_thermal_guard_cool_c, 68.0, "GTA IV/Performance",
     .range(40.0, 100.0);
 
 REXCVAR_DECLARE(double, gta4_draw_distance_scale);
+
+extern std::atomic<uint64_t> g_liberty_render_extent;  // gta4_native_hooks.cpp
+
+// PerformanceHud.nativeStats(): {frames per second x10, render width, height}.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_libertyrecomp_PerformanceHud_nativeStats(JNIEnv* env, jclass) {
+  const uint64_t extent = g_liberty_render_extent.load(std::memory_order_relaxed);
+  const jint values[3] = {
+      jint(std::strtoul(rex::cvar::GetFlagByName("gta4_hud_fps_x10").c_str(), nullptr, 10)),
+      jint(extent >> 48), jint((extent >> 32) & 0xFFFF)};
+  jintArray result = env->NewIntArray(3);
+  if (result) env->SetIntArrayRegion(result, 0, 3, values);
+  return result;
+}
 
 namespace {
 

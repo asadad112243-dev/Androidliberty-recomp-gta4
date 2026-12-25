@@ -88,6 +88,10 @@ REXCVAR_DEFINE_BOOL(
     "Diagnostic-only removal of the authored filler-light flag from apartment bulb x890")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
+// Render size for the Android on-screen display: width << 48 | height << 32 |
+// output width << 16 | output height.
+std::atomic<uint64_t> g_liberty_render_extent{0};
+
 namespace {
 
 using namespace rex::graphics::gta4_native;
@@ -2908,10 +2912,9 @@ NativeResolutionOverride GetNativeResolutionOverride(uint32_t requested_width,
   result.width = upscaling.width; result.height = upscaling.height;
   result.fsr1_active = fsr1_requested&&upscaling.active();
   // Debug logs show what is really being drawn (once per change).
-  static std::atomic<uint64_t> logged_extent{0};
   const uint64_t extent = uint64_t(result.width) << 48 | uint64_t(result.height) << 32 |
                           uint64_t(result.display_width) << 16 | result.display_height;
-  if (logged_extent.exchange(extent, std::memory_order_relaxed) != extent) {
+  if (g_liberty_render_extent.exchange(extent, std::memory_order_relaxed) != extent) {
     REXLOG_WARN("render-size: game {}x{}, output {}x{}, height cap {}", result.width,
                 result.height, result.display_width, result.display_height,
                 REXCVAR_GET(gta4_output_height_cap));

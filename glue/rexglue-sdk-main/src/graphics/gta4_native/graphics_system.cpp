@@ -219,6 +219,9 @@ REXCVAR_DEFINE_BOOL(gta4_native_lazy_constant_hash, true, "GTA IV/Graphics/Nativ
 REXCVAR_DEFINE_UINT32(gta4_native_water_reflection_min_indices, 0, "GTA IV/Graphics/Reflections",
                       "Skip indexed draws with fewer indices than this in the water reflection "
                       "capture (0 = draw everything)");
+// Written by the renderer once a second; the Android on-screen display reads it.
+REXCVAR_DEFINE_UINT32(gta4_hud_fps_x10, 0, "GTA IV/Diagnostics",
+                      "Presented frames per second x10 over the last second (read-only)");
 // Off by default: small objects (bottles, poles, litter) lose their shadows.
 REXCVAR_DEFINE_BOOL(gta4_native_frame_timeline, false, "GTA IV/Diagnostics",
                     "Log per-frame stage times (guest present, worker handoff, recorder start, "
@@ -7307,6 +7310,20 @@ void Gta4NativeGraphicsSystem::FinishPresent(NativeCommand& command,
   SignalGuestFrameComplete(present.device, present.submitted_frame);
   ClearNativeFrameCommands();
   UpdateDynamicDrawDistance();
+#if REX_PLATFORM_ANDROID
+  static uint64_t hud_start = 0;
+  static uint32_t hud_frames = 0;
+  const uint64_t hud_now = rex::chrono::Clock::QueryHostTickCount();
+  const uint64_t hud_frequency = rex::chrono::Clock::QueryHostTickFrequency();
+  if (!hud_start) hud_start = hud_now;
+  else ++hud_frames;
+  if (hud_frequency && hud_now - hud_start >= hud_frequency) {
+    const double fps = double(hud_frames) * double(hud_frequency) / double(hud_now - hud_start);
+    rex::cvar::SetFlagByName("gta4_hud_fps_x10", std::to_string(uint32_t(fps * 10.0 + 0.5)));
+    hud_start = hud_now;
+    hud_frames = 0;
+  }
+#endif
 }
 
 void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {

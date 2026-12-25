@@ -65,6 +65,8 @@ app's data folder (or clear app data) to pick up this profile.
 
 - **Fast-core pinning** (off by default): `gta4_thread_pinning=2`. It confines every other thread
   to the Cortex-A55 cores, so compare frame rates with it off and on.
+- **Show FPS on screen** (on by default): FPS, render size, the busiest thread's share of one
+  core, battery temperature and free RAM, also logged every 5 s.
 - **Save log to Downloads**: the newest debug log plus settings in one file, without opening
   `Android/data`.
 

@@ -96,6 +96,8 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_MAX_FPS = "perf_max_fps";
     /** Launcher "Fast-core pinning" (non-Adreno only). */
     static final String EXTRA_PINNING = "perf_pinning";
+    /** Launcher "Show FPS on screen", see {@link PerformanceHud}. */
+    static final String EXTRA_HUD = "perf_hud";
     private static final String[] MAX_FPS_ARGUMENTS = {
             "--gta4_output_height_cap=480",
             "--gta4_native_upscaler=native",
@@ -128,6 +130,12 @@ public class LibertyActivity extends SDLActivity {
         // A controller-driven game sends no touch events for minutes at a time.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyDisplayRefreshRate();
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_HUD, false)) {
+            addContentView(new PerformanceHud(this), new android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL));
+        }
         // Steady clocks the device can hold, instead of peaks followed by
         // throttling (only where the device supports it).
         Intent intent = getIntent();
