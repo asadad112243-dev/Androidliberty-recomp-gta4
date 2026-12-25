@@ -10,6 +10,8 @@
 # Display menu on every launch: delete a line to hand that setting back to the menu.
 --gta4_output_height_cap=540
 --gta4_native_anti_aliasing=off
+# Needed as well: this older setting defaults to 4x and would turn 4x MSAA on.
+--gta4_native_msaa=off
 --gta4_motion_blur=false
 
 --gta4_dynamic_draw_distance=true

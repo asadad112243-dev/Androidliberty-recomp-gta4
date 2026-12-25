@@ -70,6 +70,14 @@ app's data folder (or clear app data) to pick up this profile.
   the submit); and the three busiest threads with their cores. Logged every 5 seconds.
 - **Don't wait for screen (test)**: mailbox presentation and no frame limit.
 - **360p picture (test)**: tells whether the pixel count limits the frame rate.
+
+## 4x MSAA was on although anti-aliasing was "off"
+
+The runtime keeps an older setting, `gta4_native_msaa`, whose default is `4x`. While the menu has
+not been saved, `gta4_native_anti_aliasing=off` together with that default resolves to 4x MSAA
+(`GTA4AAPolicy ... configured=msaa4x scene-samples=4` in the log). The launcher now sends
+`gta4_native_msaa=off` on non-Adreno GPUs. Measured on an Infinix Hot 60 Pro before the change:
+the GPU needed about 89 ms per frame at 1066x480 and 57 ms at 800x360.
 - **Full processor speed** (on by default on non-Adreno): `android_perf_hint_boost`. The
   performance hint measures work per 33 ms tick, so at 10 FPS it still reads as on time and
   may let the clocks drop. With this on, slow frames are reported at their real length.

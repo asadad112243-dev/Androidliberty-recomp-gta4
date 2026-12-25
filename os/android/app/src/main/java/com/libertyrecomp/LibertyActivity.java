@@ -111,6 +111,8 @@ public class LibertyActivity extends SDLActivity {
             "--gta4_output_height_cap=480",
             "--gta4_native_upscaler=native",
             "--gta4_native_anti_aliasing=off",
+            "--gta4_native_msaa=off",
+            "--gta4_texture_filtering=bilinear",
             "--gta4_motion_blur=false",
             "--gta4_draw_distance_scale=0.5",
             "--gta4_dynamic_draw_distance=false",
@@ -417,6 +419,16 @@ public class LibertyActivity extends SDLActivity {
         // "Play (Debug Log)" from the launcher: the runtime logs at info level
         // and the whole process log is recorded into files/debug_logs/.
         applyPerformanceTestArguments(arguments);
+        // The runtime's older MSAA setting defaults to 4x, and then 4x is what
+        // "--gta4_native_anti_aliasing=off" gives. Too heavy for these GPUs; a
+        // choice made in the game's Display menu still applies.
+        if (!isAdrenoGpu()) {
+            boolean msaaSet = false;
+            for (String argument : arguments) {
+                if (argument.startsWith("--gta4_native_msaa=")) msaaSet = true;
+            }
+            if (!msaaSet) arguments.add("--gta4_native_msaa=off");
+        }
         mDebugLog = getIntent() != null && getIntent().getBooleanExtra(EXTRA_DEBUG_LOG, false);
         if (mDebugLog) {
             arguments.removeIf(a -> a.startsWith("--diagnostics") || a.startsWith("--log_level"));
