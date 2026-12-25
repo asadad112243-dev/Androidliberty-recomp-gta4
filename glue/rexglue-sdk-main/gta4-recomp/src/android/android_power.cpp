@@ -50,6 +50,9 @@ REXCVAR_DEFINE_DOUBLE(android_perf_hint_target_ms, 30.0, "GTA IV/Performance",
                       "Work time per frame the performance hint asks for (a margin below the "
                       "33.3 ms of 30 FPS)")
     .range(8.0, 33.0);
+REXCVAR_DEFINE_BOOL(android_perf_hint_boost, false, "GTA IV/Performance",
+                    "While frames take longer than 1/30 s, report the whole frame time to the "
+                    "performance hint API so the system raises the clocks");
 REXCVAR_DEFINE_BOOL(android_thermal_guard, false, "GTA IV/Performance",
                     "Lower the draw distance when Android forecasts thermal throttling and "
                     "restore it after the device has cooled down");
@@ -66,15 +69,22 @@ REXCVAR_DECLARE(double, gta4_draw_distance_scale);
 
 extern std::atomic<uint64_t> g_liberty_render_extent;  // gta4_native_hooks.cpp
 
-// PerformanceHud.nativeStats(): {frames per second x10, render width, height}.
+// PerformanceHud.nativeStats(): {frames per second x10, render width, height,
+// then per frame in ms x10: draw thread total, its processor time, its GPU wait}.
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_libertyrecomp_PerformanceHud_nativeStats(JNIEnv* env, jclass) {
   const uint64_t extent = g_liberty_render_extent.load(std::memory_order_relaxed);
-  const jint values[3] = {
-      jint(std::strtoul(rex::cvar::GetFlagByName("gta4_hud_fps_x10").c_str(), nullptr, 10)),
-      jint(extent >> 48), jint((extent >> 32) & 0xFFFF)};
-  jintArray result = env->NewIntArray(3);
-  if (result) env->SetIntArrayRegion(result, 0, 3, values);
+  const auto flag = [](const char* name) {
+    return jint(std::strtoul(rex::cvar::GetFlagByName(name).c_str(), nullptr, 10));
+  };
+  const jint values[6] = {flag("gta4_hud_fps_x10"),
+                          jint(extent >> 48),
+                          jint((extent >> 32) & 0xFFFF),
+                          flag("gta4_hud_draw_total_x10"),
+                          flag("gta4_hud_draw_cpu_x10"),
+                          flag("gta4_hud_gpu_wait_x10")};
+  jintArray result = env->NewIntArray(6);
+  if (result) env->SetIntArrayRegion(result, 0, 6, values);
   return result;
 }
 
@@ -298,6 +308,15 @@ void PowerLoop() {
         thread_times[i] = time;
       }
       if (work > 0) {
+        // The work is measured per 33 ms tick, not per frame: a 100 ms frame
+        // still reads as about 20 ms of work, which tells the system it may
+        // lower the clocks. While frames are late, report the frame time.
+        if (REXCVAR_GET(android_perf_hint_boost)) {
+          const uint64_t fps_x10 = std::strtoul(
+              rex::cvar::GetFlagByName("gta4_hud_fps_x10").c_str(), nullptr, 10);
+          if (fps_x10 && fps_x10 < 280)
+            work = std::max(work, int64_t(10'000'000'000ull / fps_x10));
+        }
         api.report_actual(session, work);
         reported_sum_ms += double(work) / 1e6;
         ++reported;
@@ -309,9 +328,10 @@ void PowerLoop() {
       std::string ids;
       for (pid_t tid : threads) ids += (ids.empty() ? "" : ",") + std::to_string(tid);
       __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                          "power: headroom=%.2f gpu=%.1fC hint=%s work=%.1fms/target %.1fms "
+                          "power: headroom=%.2f gpu=%.1fC hint=%s boost=%s work=%.1fms/target %.1fms "
                           "threads=%s%s",
                           headroom, gpu_temperature, session ? "on" : "off",
+                          REXCVAR_GET(android_perf_hint_boost) ? "on" : "off",
                           reported ? reported_sum_ms / reported : 0.0, double(target_ns) / 1e6,
                           ids.c_str(), guard_saved_scale ? " guard=lowered" : "");
       reported_sum_ms = 0.0;

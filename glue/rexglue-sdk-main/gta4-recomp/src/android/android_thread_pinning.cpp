@@ -81,26 +81,55 @@ long ReadSysfsLong(const char* format, int cpu) {
   return value;
 }
 
+// The cores /proc/cpuinfo names as small ARM designs (A53, A35, A55, A510,
+// A520). Used when the sysfs speed files are closed to apps, where sorting by
+// them alone would put the little cores 0 and 1 first.
+std::vector<bool> LittleCores(long count) {
+  std::vector<bool> little(count > 0 ? count : 0, false);
+  FILE* file = std::fopen("/proc/cpuinfo", "r");
+  if (!file) return little;
+  char line[256];
+  long cpu = -1;
+  while (std::fgets(line, sizeof(line), file)) {
+    const char* colon = std::strchr(line, ':');
+    if (!colon) continue;
+    if (std::strncmp(line, "processor", 9) == 0) {
+      cpu = std::strtol(colon + 1, nullptr, 10);
+    } else if (std::strncmp(line, "CPU part", 8) == 0 && cpu >= 0 && cpu < count) {
+      const long part = std::strtol(colon + 1, nullptr, 0);
+      little[cpu] = part == 0xd03 || part == 0xd04 || part == 0xd05 || part == 0xd46 ||
+                    part == 0xd80;
+    }
+  }
+  std::fclose(file);
+  return little;
+}
+
 // Fastest core first. The kernel's cpu_capacity (normalized per-core performance)
 // ranks first: on mid-range SoCs such as the Helio G200 (2x A76 at 2.2 GHz,
 // 6x A55 at 2.0 GHz) the clock difference alone is too small to tell big from
-// little reliably. Max frequency breaks ties, then the lower core number.
+// little reliably. Max frequency breaks ties, then the core's design, then the
+// lower core number.
 std::vector<int> CoresByMaxFrequency() {
   struct Core {
     long capacity;
     long frequency;
+    bool little;
     int cpu;
   };
   std::vector<Core> cores;
   const long count = sysconf(_SC_NPROCESSORS_CONF);
+  const std::vector<bool> little = LittleCores(count);
   for (int cpu = 0; cpu < count && cpu < CPU_SETSIZE; ++cpu) {
     cores.push_back(
         {ReadSysfsLong("/sys/devices/system/cpu/cpu%d/cpu_capacity", cpu),
-         ReadSysfsLong("/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu), cpu});
+         ReadSysfsLong("/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu),
+         little[cpu], cpu});
   }
   std::stable_sort(cores.begin(), cores.end(), [](const Core& a, const Core& b) {
     if (a.capacity != b.capacity) return a.capacity > b.capacity;
-    return a.frequency > b.frequency;
+    if (a.frequency != b.frequency) return a.frequency > b.frequency;
+    return !a.little && b.little;
   });
   std::vector<int> result;
   for (const Core& core : cores) result.push_back(core.cpu);

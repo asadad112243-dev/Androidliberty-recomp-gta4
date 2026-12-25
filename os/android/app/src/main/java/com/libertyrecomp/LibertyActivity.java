@@ -98,6 +98,8 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_PINNING = "perf_pinning";
     /** Launcher "Show FPS on screen", see {@link PerformanceHud}. */
     static final String EXTRA_HUD = "perf_hud";
+    /** Launcher "Full processor speed": see android_perf_hint_boost. */
+    static final String EXTRA_SPEED_BOOST = "perf_speed_boost";
     private static final String[] MAX_FPS_ARGUMENTS = {
             "--gta4_output_height_cap=480",
             "--gta4_native_upscaler=native",
@@ -334,6 +336,11 @@ public class LibertyActivity extends SDLActivity {
             arguments.removeIf(a -> a.startsWith("--gta4_thread_pinning="));
             arguments.add("--gta4_thread_pinning="
                     + (intent.getBooleanExtra(EXTRA_PINNING, false) ? 2 : 0));
+        }
+        if (intent.hasExtra(EXTRA_SPEED_BOOST)) {
+            arguments.removeIf(x -> x.startsWith("--android_perf_hint_boost="));
+            arguments.add("--android_perf_hint_boost="
+                    + intent.getBooleanExtra(EXTRA_SPEED_BOOST, false));
         }
         // Last, so it wins over args.txt and the choices above.
         if (intent.getBooleanExtra(EXTRA_MAX_FPS, false)) {

@@ -275,8 +275,16 @@ public class LauncherActivity extends Activity {
         heating.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_THERMAL_GUARD, on).apply());
         left.addView(heating, matchWrap(dp(10)));
+        android.widget.CheckBox boost = styledCheck("Full processor speed",
+                "Asks the phone to raise processor speed while the game is slow. "
+                        + "Uses more battery and can run warmer.",
+                perf.getBoolean(PERF_SPEED_BOOST, !LibertyActivity.isAdrenoGpu()));
+        boost.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_SPEED_BOOST, on).apply());
+        left.addView(boost, matchWrap(dp(4)));
         android.widget.CheckBox hud = styledCheck("Show FPS on screen",
-                "Frame rate, resolution, processor load, temperature and free RAM.",
+                "Frame rate, resolution, where each frame's time goes, temperature and "
+                        + "free RAM.",
                 perf.getBoolean(PERF_HUD, true));
         hud.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_HUD, on).apply());
@@ -1077,6 +1085,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_MAX_FPS = "max_fps";
     private static final String PERF_PINNING = "pinning";
     private static final String PERF_HUD = "hud";
+    private static final String PERF_SPEED_BOOST = "speed_boost";
     private static final String PERF_SAFE_MODE = "safe_mode";
     private static final String PERF_WATER_REFLECTIONS = "water_reflection_interval";
     private static final String PERF_OTHER_REFLECTIONS = "other_reflection_interval";
@@ -1263,6 +1272,8 @@ public class LauncherActivity extends Activity {
                             perf.getBoolean(PERF_THERMAL_GUARD, false));
                 }
                 intent.putExtra(LibertyActivity.EXTRA_HUD, perf.getBoolean(PERF_HUD, true));
+                intent.putExtra(LibertyActivity.EXTRA_SPEED_BOOST,
+                        perf.getBoolean(PERF_SPEED_BOOST, !LibertyActivity.isAdrenoGpu()));
                 intent.putExtra(LibertyActivity.EXTRA_MAX_FPS, perf.getBoolean(PERF_MAX_FPS, false));
                 if (!LibertyActivity.isAdrenoGpu()) {
                     intent.putExtra(LibertyActivity.EXTRA_PINNING,

@@ -222,6 +222,13 @@ REXCVAR_DEFINE_UINT32(gta4_native_water_reflection_min_indices, 0, "GTA IV/Graph
 // Written by the renderer once a second; the Android on-screen display reads it.
 REXCVAR_DEFINE_UINT32(gta4_hud_fps_x10, 0, "GTA IV/Diagnostics",
                       "Presented frames per second x10 over the last second (read-only)");
+// Where the draw thread's time goes, per frame, in ms x10 (also for the display).
+REXCVAR_DEFINE_UINT32(gta4_hud_draw_total_x10, 0, "GTA IV/Diagnostics",
+                      "Time the draw thread spends on one frame, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_draw_cpu_x10, 0, "GTA IV/Diagnostics",
+                      "Processor time of the draw thread in one frame, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_gpu_wait_x10, 0, "GTA IV/Diagnostics",
+                      "Time the draw thread waits for the GPU in one frame, ms x10 (read-only)");
 // Off by default: small objects (bottles, poles, litter) lose their shadows.
 REXCVAR_DEFINE_BOOL(gta4_native_frame_timeline, false, "GTA IV/Diagnostics",
                     "Log per-frame stage times (guest present, worker handoff, recorder start, "
@@ -668,6 +675,17 @@ void LogFrameTimeline(uint32_t frame) {
     batched = 0;
   }
 }
+
+// GPU fence waits of the calling thread, for the on-screen display.
+thread_local uint64_t t_hud_gpu_wait_ns = 0;
+
+#if REX_PLATFORM_ANDROID
+uint64_t HudThreadCpuNow() {
+  timespec now{};
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+  return uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
+}
+#endif
 
 // Draws whose constants came from the worker ring, and those that did not.
 std::atomic<uint64_t> g_worker_ring_draws{0}, g_worker_ring_fallbacks{0};
@@ -7475,9 +7493,38 @@ void Gta4NativeGraphicsSystem::FrameRecorderMain() {
     const uint32_t timeline_frame = job->present.submitted_frame;
     recording_ring_serial_ = job->ring_serial;
     MarkFrameTimeline(timeline_frame, kTimelineRecorderStart);
+#if REX_PLATFORM_ANDROID
+    const uint64_t hud_wall_begin = FrameTimelineNow();
+    const uint64_t hud_cpu_begin = HudThreadCpuNow();
+    const uint64_t hud_wait_before = t_hud_gpu_wait_ns;
+#endif
     RunReleaseEffects(recording_release_effects_);
     BeginModernShaderFrame();
     FinishPresent(*job->present_command, job->present);
+#if REX_PLATFORM_ANDROID
+    {
+      // Only this thread runs the loop, so plain statics are enough.
+      static uint64_t window_start = 0, wall = 0, cpu = 0, wait = 0;
+      static uint32_t frames = 0;
+      const uint64_t end = FrameTimelineNow();
+      if (!window_start) window_start = hud_wall_begin;
+      wall += end - hud_wall_begin;
+      cpu += HudThreadCpuNow() - hud_cpu_begin;
+      wait += t_hud_gpu_wait_ns - hud_wait_before;
+      ++frames;
+      if (end - window_start >= 1000000000ull) {
+        const auto publish = [](const char* name, uint64_t total_ns, uint32_t count) {
+          rex::cvar::SetFlagByName(name, std::to_string(total_ns / count / 100000));
+        };
+        publish("gta4_hud_draw_total_x10", wall, frames);
+        publish("gta4_hud_draw_cpu_x10", cpu, frames);
+        publish("gta4_hud_gpu_wait_x10", wait, frames);
+        window_start = end;
+        wall = cpu = wait = 0;
+        frames = 0;
+      }
+    }
+#endif
     MarkFrameTimeline(timeline_frame, kTimelinePublishEnd);
     LogFrameTimeline(timeline_frame);
     job.reset();
@@ -9928,7 +9975,9 @@ bool Gta4NativeGraphicsSystem::CompleteNativeFrameSlot(uint32_t slot, uint64_t s
 
   gpu_flight::Record("native.slot-wait-begin", slot, submission, active_texture_frame_);
   const uint64_t wait_begin = actual_wait_ticks ? rex::chrono::Clock::QueryHostTickCount() : 0;
+  const uint64_t hud_wait_begin = FrameTimelineNow();
   const bool completed = profile::CpuCall(profile::CpuOp::kFenceWait, [&] { return submission_tracker_->AwaitSubmissionCompletion(submission); });
+  t_hud_gpu_wait_ns += FrameTimelineNow() - hud_wait_begin;
   if (actual_wait_ticks) {
     *actual_wait_ticks += rex::chrono::Clock::QueryHostTickCount() - wait_begin;
   }

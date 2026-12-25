@@ -15,7 +15,7 @@ Helio G200 (2x Cortex-A76 at 2.2 GHz, 6x Cortex-A55 at 2.0 GHz), Mali-G57 MC2, u
 | Driver | `DriverBridge` already skips the Turnip bundle and uses the system Vulkan driver. |
 | `TU_DEBUG=sysmem` | Only set on Adreno (it is a Turnip flag). |
 | First-launch `args.txt` | Created from `assets/default_args_non_adreno.txt` (see below). |
-| Thread pinning | Cores are ranked by `cpu_capacity` first, then max frequency, so the two A76 cores are found even though their clock is close to the A55s. |
+| Thread pinning | Cores are ranked by `cpu_capacity` first, then max frequency, then the core design from `/proc/cpuinfo` (for phones that hide the first two from apps), so the two A76 cores are found even though their clock is close to the A55s. |
 | Thermal guard | Without Adreno's KGSL temperature, falls back to a `/sys/class/thermal` zone (GPU, then SoC/CPU) when the thermal HAL reports no headroom. |
 
 ## The 144 Hz panel
@@ -65,8 +65,13 @@ app's data folder (or clear app data) to pick up this profile.
 
 - **Fast-core pinning** (off by default): `gta4_thread_pinning=2`. It confines every other thread
   to the Cortex-A55 cores, so compare frame rates with it off and on.
-- **Show FPS on screen** (on by default): FPS, render size, the busiest thread's share of one
-  core, battery temperature and free RAM, also logged every 5 s.
+- **Show FPS on screen** (on by default): FPS, render size, temperature and free RAM; the
+  time the draw thread spends on one frame (working, waiting for the GPU, other); and the
+  three busiest threads with the kind of core each last ran on. Logged every 5 seconds.
+- **Full processor speed** (on by default on non-Adreno): `android_perf_hint_boost`. The
+  performance hint measures work per 33 ms tick, so at 10 FPS it still reads as on time and
+  may let the clocks drop. With this on, slow frames are reported at their real length.
+  Not yet measured on a device.
 - **Save log to Downloads**: the newest debug log plus settings in one file, without opening
   `Android/data`.
 
