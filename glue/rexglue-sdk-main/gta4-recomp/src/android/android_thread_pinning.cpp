@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -137,7 +138,22 @@ std::vector<int> CoresByMaxFrequency() {
 }
 
 void SetAffinity(pid_t tid, const cpu_set_t& set) {
-  syscall(__NR_sched_setaffinity, tid, sizeof(set), &set);
+  static bool reported = false;
+  if (syscall(__NR_sched_setaffinity, tid, sizeof(set), &set) != 0 && !reported &&
+      errno != ESRCH) {  // ESRCH: the thread has ended
+    reported = true;
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "thread-pinning: the system refused (errno %d)", errno);
+  }
+}
+
+// Whether a pinned thread is still on only its own core. Some phones move the
+// threads back on their own, which makes pinning do nothing.
+bool StillOn(pid_t tid, int cpu) {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (syscall(__NR_sched_getaffinity, tid, sizeof(set), &set) < 0) return true;
+  return CPU_COUNT(&set) == 1 && CPU_ISSET(cpu, &set);
 }
 
 void PinningLoop() {
@@ -145,6 +161,8 @@ void PinningLoop() {
   if (cores.size() < 6) return;
   std::unordered_map<pid_t, uint64_t> previous;
   uint32_t applied = 0;
+  std::vector<std::pair<pid_t, int>> held;  // pinned threads and their cores
+  bool reported_reset = false;
   for (;;) {
     std::this_thread::sleep_for(std::chrono::seconds(2));
     const uint32_t pinned = std::min<uint32_t>(REXCVAR_GET(gta4_thread_pinning), 4);
@@ -169,6 +187,14 @@ void PinningLoop() {
       closedir(directory);
     }
     previous.swap(current);
+    for (const auto& [tid, cpu] : held) {
+      if (!reported_reset && !StillOn(tid, cpu)) {
+        reported_reset = true;
+        __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                            "thread-pinning: the system moved a pinned thread off core %d", cpu);
+      }
+    }
+    held.clear();
     if (!pinned && !applied) continue;
     std::sort(usage.rbegin(), usage.rend());
     cpu_set_t rest;
@@ -181,6 +207,7 @@ void PinningLoop() {
         for (int cpu : cores) CPU_SET(cpu, &set);
       } else if (i < pinned) {
         CPU_SET(cores[i], &set);
+        held.emplace_back(usage[i].second, cores[i]);
       } else {
         set = rest;
       }

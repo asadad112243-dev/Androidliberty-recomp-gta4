@@ -100,6 +100,13 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_HUD = "perf_hud";
     /** Launcher "Full processor speed": see android_perf_hint_boost. */
     static final String EXTRA_SPEED_BOOST = "perf_speed_boost";
+    /** Launcher "Don't wait for screen": no vsync and no 30 FPS pacing. */
+    static final String EXTRA_NO_SCREEN_WAIT = "perf_no_screen_wait";
+    /** Launcher "360p picture". */
+    static final String EXTRA_TINY_PICTURE = "perf_tiny_picture";
+    private static final String[] NO_SCREEN_WAIT_ARGUMENTS = {
+            "--gta4_present_mode=mailbox", "--gta4_frame_limit=0"};
+    private static final String[] TINY_PICTURE_ARGUMENTS = {"--gta4_output_height_cap=360"};
     private static final String[] MAX_FPS_ARGUMENTS = {
             "--gta4_output_height_cap=480",
             "--gta4_native_upscaler=native",
@@ -344,11 +351,23 @@ public class LibertyActivity extends SDLActivity {
         }
         // Last, so it wins over args.txt and the choices above.
         if (intent.getBooleanExtra(EXTRA_MAX_FPS, false)) {
-            for (String setting : MAX_FPS_ARGUMENTS) {
-                String name = setting.substring(0, setting.indexOf('=') + 1);
-                arguments.removeIf(a -> a.startsWith(name));
-                arguments.add(setting);
-            }
+            override(arguments, MAX_FPS_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_NO_SCREEN_WAIT, false)) {
+            override(arguments, NO_SCREEN_WAIT_ARGUMENTS);
+        }
+        // After Max FPS mode, which asks for 480p.
+        if (intent.getBooleanExtra(EXTRA_TINY_PICTURE, false)) {
+            override(arguments, TINY_PICTURE_ARGUMENTS);
+        }
+    }
+
+    /** Replaces any earlier value of each setting. */
+    private static void override(java.util.List<String> arguments, String[] settings) {
+        for (String setting : settings) {
+            String name = setting.substring(0, setting.indexOf('=') + 1);
+            arguments.removeIf(a -> a.startsWith(name));
+            arguments.add(setting);
         }
     }
 

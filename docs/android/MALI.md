@@ -65,9 +65,11 @@ app's data folder (or clear app data) to pick up this profile.
 
 - **Fast-core pinning** (off by default): `gta4_thread_pinning=2`. It confines every other thread
   to the Cortex-A55 cores, so compare frame rates with it off and on.
-- **Show FPS on screen** (on by default): FPS, render size, temperature and free RAM; the
-  time the draw thread spends on one frame (working, waiting for the GPU, other); and the
-  three busiest threads with the kind of core each last ran on. Logged every 5 seconds.
+- **Show FPS on screen** (on by default): FPS, render size, temperature and free RAM; the GPU's
+  own time for a frame; the draw thread's time (working, and blocked on the screen, the GPU or
+  the submit); and the three busiest threads with their cores. Logged every 5 seconds.
+- **Don't wait for screen (test)**: mailbox presentation and no frame limit.
+- **360p picture (test)**: tells whether the pixel count limits the frame rate.
 - **Full processor speed** (on by default on non-Adreno): `android_perf_hint_boost`. The
   performance hint measures work per 33 ms tick, so at 10 FPS it still reads as on time and
   may let the clocks drop. With this on, slow frames are reported at their real length.

@@ -229,6 +229,12 @@ REXCVAR_DEFINE_UINT32(gta4_hud_draw_cpu_x10, 0, "GTA IV/Diagnostics",
                       "Processor time of the draw thread in one frame, ms x10 (read-only)");
 REXCVAR_DEFINE_UINT32(gta4_hud_gpu_wait_x10, 0, "GTA IV/Diagnostics",
                       "Time the draw thread waits for the GPU in one frame, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_screen_wait_x10, 0, "GTA IV/Diagnostics",
+                      "Time the draw thread is blocked putting one frame on screen, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_submit_wait_x10, 0, "GTA IV/Diagnostics",
+                      "Time the draw thread is blocked sending one frame to the GPU, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_gpu_busy_x10, 0, "GTA IV/Diagnostics",
+                      "GPU time of one frame's main command buffer, ms x10 (read-only)");
 // Off by default: small objects (bottles, poles, litter) lose their shadows.
 REXCVAR_DEFINE_BOOL(gta4_native_frame_timeline, false, "GTA IV/Diagnostics",
                     "Log per-frame stage times (guest present, worker handoff, recorder start, "
@@ -685,6 +691,88 @@ uint64_t HudThreadCpuNow() {
   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
   return uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
 }
+
+// Wall and processor time of the calling thread inside some part of a frame.
+struct HudSpanTotal {
+  uint64_t wall = 0, cpu = 0;
+  uint64_t blocked() const { return wall > cpu ? wall - cpu : 0; }
+};
+thread_local HudSpanTotal t_hud_present, t_hud_callback, t_hud_submit;
+struct HudSpan {
+  explicit HudSpan(HudSpanTotal& into)
+      : total(into), wall(FrameTimelineNow()), cpu(HudThreadCpuNow()) {}
+  ~HudSpan() {
+    total.wall += FrameTimelineNow() - wall;
+    total.cpu += HudThreadCpuNow() - cpu;
+  }
+  HudSpanTotal& total;
+  uint64_t wall, cpu;
+};
+
+// Two timestamps around each frame's main command buffer: how long the GPU
+// itself needs for a frame. Recorder thread only.
+struct HudGpuTimer {
+  static constexpr uint32_t kSlots = NativeFrameContextRing::kSlotCount;
+  VkDevice device = VK_NULL_HANDLE;
+  VkQueryPool pool = VK_NULL_HANDLE;
+  bool checked = false;
+  bool written[kSlots] = {};
+  double period_ns = 0.0;
+  uint64_t mask = 0;
+  uint64_t total_ns = 0;
+  uint32_t samples = 0;
+
+  void Begin(const ui::vulkan::VulkanDevice* vulkan_device, VkCommandBuffer command_buffer,
+             uint32_t slot) {
+    if (slot >= kSlots) return;
+    const auto& dfn = vulkan_device->functions();
+    if (!checked || device != vulkan_device->device()) {
+      *this = HudGpuTimer{};
+      checked = true;
+      device = vulkan_device->device();
+      const auto& ifn = vulkan_device->vulkan_instance()->functions();
+      VkPhysicalDeviceProperties properties{};
+      ifn.vkGetPhysicalDeviceProperties(vulkan_device->physical_device(), &properties);
+      uint32_t families = 0;
+      ifn.vkGetPhysicalDeviceQueueFamilyProperties(vulkan_device->physical_device(), &families,
+                                                   nullptr);
+      std::vector<VkQueueFamilyProperties> queues(families);
+      ifn.vkGetPhysicalDeviceQueueFamilyProperties(vulkan_device->physical_device(), &families,
+                                                   queues.data());
+      const uint32_t family = vulkan_device->queue_family_native_offscreen();
+      const uint32_t bits = family < families ? queues[family].timestampValidBits : 0;
+      if (!bits || properties.limits.timestampPeriod <= 0.0f) return;
+      period_ns = properties.limits.timestampPeriod;
+      mask = bits >= 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
+      VkQueryPoolCreateInfo info{};
+      info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+      info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+      info.queryCount = kSlots * 2;
+      if (dfn.vkCreateQueryPool(device, &info, nullptr, &pool) != VK_SUCCESS) pool = VK_NULL_HANDLE;
+    }
+    if (!pool) return;
+    // The slot's previous submission has completed by the time it is reused.
+    uint64_t stamps[2] = {};
+    if (written[slot] &&
+        dfn.vkGetQueryPoolResults(device, pool, slot * 2, 2, sizeof(stamps), stamps,
+                                  sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+      total_ns += uint64_t(double((stamps[1] - stamps[0]) & mask) * period_ns);
+      ++samples;
+    }
+    written[slot] = false;
+    dfn.vkCmdResetQueryPool(command_buffer, pool, slot * 2, 2);
+    dfn.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool, slot * 2);
+  }
+
+  void End(const ui::vulkan::VulkanDevice* vulkan_device, VkCommandBuffer command_buffer,
+           uint32_t slot) {
+    if (!pool || slot >= kSlots) return;
+    vulkan_device->functions().vkCmdWriteTimestamp(
+        command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, slot * 2 + 1);
+    written[slot] = true;
+  }
+};
+HudGpuTimer g_hud_gpu_timer;
 #endif
 
 // Draws whose constants came from the worker ring, and those that did not.
@@ -7497,6 +7585,7 @@ void Gta4NativeGraphicsSystem::FrameRecorderMain() {
     const uint64_t hud_wall_begin = FrameTimelineNow();
     const uint64_t hud_cpu_begin = HudThreadCpuNow();
     const uint64_t hud_wait_before = t_hud_gpu_wait_ns;
+    t_hud_present = t_hud_callback = t_hud_submit = {};
 #endif
     RunReleaseEffects(recording_release_effects_);
     BeginModernShaderFrame();
@@ -7504,13 +7593,18 @@ void Gta4NativeGraphicsSystem::FrameRecorderMain() {
 #if REX_PLATFORM_ANDROID
     {
       // Only this thread runs the loop, so plain statics are enough.
-      static uint64_t window_start = 0, wall = 0, cpu = 0, wait = 0;
+      static uint64_t window_start = 0, wall = 0, cpu = 0, wait = 0, screen = 0, send = 0;
       static uint32_t frames = 0;
       const uint64_t end = FrameTimelineNow();
       if (!window_start) window_start = hud_wall_begin;
       wall += end - hud_wall_begin;
       cpu += HudThreadCpuNow() - hud_cpu_begin;
       wait += t_hud_gpu_wait_ns - hud_wait_before;
+      // Blocked time in the presenter, outside the frame's own recording.
+      const uint64_t present_blocked = t_hud_present.blocked();
+      const uint64_t callback_blocked = t_hud_callback.blocked();
+      screen += present_blocked > callback_blocked ? present_blocked - callback_blocked : 0;
+      send += t_hud_submit.blocked();
       ++frames;
       if (end - window_start >= 1000000000ull) {
         const auto publish = [](const char* name, uint64_t total_ns, uint32_t count) {
@@ -7519,8 +7613,14 @@ void Gta4NativeGraphicsSystem::FrameRecorderMain() {
         publish("gta4_hud_draw_total_x10", wall, frames);
         publish("gta4_hud_draw_cpu_x10", cpu, frames);
         publish("gta4_hud_gpu_wait_x10", wait, frames);
+        publish("gta4_hud_screen_wait_x10", screen, frames);
+        publish("gta4_hud_submit_wait_x10", send, frames);
+        publish("gta4_hud_gpu_busy_x10", g_hud_gpu_timer.total_ns,
+                std::max<uint32_t>(1, g_hud_gpu_timer.samples));
+        g_hud_gpu_timer.total_ns = 0;
+        g_hud_gpu_timer.samples = 0;
         window_start = end;
-        wall = cpu = wait = 0;
+        wall = cpu = wait = screen = send = 0;
         frames = 0;
       }
     }
@@ -37397,6 +37497,9 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
         bool(present_source), present_source ? present_source->generation : 0);
   }
 
+#if REX_PLATFORM_ANDROID
+  const HudSpan hud_present_span(t_hud_present);
+#endif
   const bool refresh_result = presenter_->RefreshGuestOutput(
       width, height, display_width, display_height,
       [this, vulkan_device, width, height, submitted_frame, present_source, environmental_data,
@@ -37404,6 +37507,9 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
        present](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
         auto& vulkan_context =
             static_cast<ui::vulkan::VulkanPresenter::VulkanGuestOutputRefreshContext&>(context);
+#if REX_PLATFORM_ANDROID
+        const HudSpan hud_callback_span(t_hud_callback);
+#endif
         const auto& dfn = vulkan_device->functions();
         const VkDevice device = vulkan_device->device();
         const bool native_profiler_enabled =
@@ -37618,6 +37724,7 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
         }
         native_command_recording_started = true;
 #if REX_PLATFORM_ANDROID
+        g_hud_gpu_timer.Begin(vulkan_device, command_buffer_, active_frame_slot_);
         if (REXCVAR_GET(gta4_pipeline_stats) && !pipeline_stats_attempted_) {
           pipeline_stats_attempted_ = true;
           g_capture_pipeline_statistics.store(true, std::memory_order_relaxed);
@@ -37830,6 +37937,7 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
         }
 #if REX_PLATFORM_ANDROID
         gpu_counters_.EndFrame(command_buffer_, active_frame_slot_);
+        g_hud_gpu_timer.End(vulkan_device, command_buffer_, active_frame_slot_);
 #endif
         const VkResult end_result = profile::CpuCall(profile::CpuOp::kDriverEnd, [&] { return dfn.vkEndCommandBuffer(command_buffer_); });
         gpu_flight::Record("native.command-buffer-end", NativeVulkanHandleIdentity(command_buffer_),
@@ -37922,8 +38030,13 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
           gpu_flight::Record("native.queue-submit-begin", NativeVulkanHandleIdentity(command_buffer_),
                              submission, submitted_frame, active_frame_slot_,
                              NativeVulkanHandleIdentity(fence_acquisition.fence()));
-          submit_result =
-              profile::CpuCall(profile::CpuOp::kDriverSubmit, [&] { return dfn.vkQueueSubmit(queue.queue(), 1, &submit_info, fence_acquisition.fence()); });
+          {
+#if REX_PLATFORM_ANDROID
+            const HudSpan hud_submit_span(t_hud_submit);
+#endif
+            submit_result =
+                profile::CpuCall(profile::CpuOp::kDriverSubmit, [&] { return dfn.vkQueueSubmit(queue.queue(), 1, &submit_info, fence_acquisition.fence()); });
+          }
           if (submit_result == VK_SUCCESS) {
             MarkFrameTimeline(submitted_frame, kTimelineQueueSubmit);
             vulkan_context.MarkImageAccessSubmitted();

@@ -282,6 +282,19 @@ public class LauncherActivity extends Activity {
         boost.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_SPEED_BOOST, on).apply());
         left.addView(boost, matchWrap(dp(4)));
+        android.widget.CheckBox noWait = styledCheck("Don't wait for screen (test)",
+                "Draws the next frame without waiting for the display. Compare FPS "
+                        + "with this off and on.",
+                perf.getBoolean(PERF_NO_SCREEN_WAIT, false));
+        noWait.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_NO_SCREEN_WAIT, on).apply());
+        left.addView(noWait, matchWrap(dp(4)));
+        android.widget.CheckBox tiny = styledCheck("360p picture (test)",
+                "A blurrier picture. Shows whether the number of pixels limits the FPS.",
+                perf.getBoolean(PERF_TINY, false));
+        tiny.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_TINY, on).apply());
+        left.addView(tiny, matchWrap(dp(4)));
         android.widget.CheckBox hud = styledCheck("Show FPS on screen",
                 "Frame rate, resolution, where each frame's time goes, temperature and "
                         + "free RAM.",
@@ -1086,6 +1099,8 @@ public class LauncherActivity extends Activity {
     private static final String PERF_PINNING = "pinning";
     private static final String PERF_HUD = "hud";
     private static final String PERF_SPEED_BOOST = "speed_boost";
+    private static final String PERF_NO_SCREEN_WAIT = "no_screen_wait";
+    private static final String PERF_TINY = "tiny_picture";
     private static final String PERF_SAFE_MODE = "safe_mode";
     private static final String PERF_WATER_REFLECTIONS = "water_reflection_interval";
     private static final String PERF_OTHER_REFLECTIONS = "other_reflection_interval";
@@ -1272,6 +1287,10 @@ public class LauncherActivity extends Activity {
                             perf.getBoolean(PERF_THERMAL_GUARD, false));
                 }
                 intent.putExtra(LibertyActivity.EXTRA_HUD, perf.getBoolean(PERF_HUD, true));
+                intent.putExtra(LibertyActivity.EXTRA_NO_SCREEN_WAIT,
+                        perf.getBoolean(PERF_NO_SCREEN_WAIT, false));
+                intent.putExtra(LibertyActivity.EXTRA_TINY_PICTURE,
+                        perf.getBoolean(PERF_TINY, false));
                 intent.putExtra(LibertyActivity.EXTRA_SPEED_BOOST,
                         perf.getBoolean(PERF_SPEED_BOOST, !LibertyActivity.isAdrenoGpu()));
                 intent.putExtra(LibertyActivity.EXTRA_MAX_FPS, perf.getBoolean(PERF_MAX_FPS, false));

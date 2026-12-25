@@ -70,21 +70,25 @@ REXCVAR_DECLARE(double, gta4_draw_distance_scale);
 extern std::atomic<uint64_t> g_liberty_render_extent;  // gta4_native_hooks.cpp
 
 // PerformanceHud.nativeStats(): {frames per second x10, render width, height,
-// then per frame in ms x10: draw thread total, its processor time, its GPU wait}.
+// then per frame in ms x10: draw thread total, its processor time, its GPU wait,
+// its screen wait, its GPU send wait, and the GPU's own time}.
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_libertyrecomp_PerformanceHud_nativeStats(JNIEnv* env, jclass) {
   const uint64_t extent = g_liberty_render_extent.load(std::memory_order_relaxed);
   const auto flag = [](const char* name) {
     return jint(std::strtoul(rex::cvar::GetFlagByName(name).c_str(), nullptr, 10));
   };
-  const jint values[6] = {flag("gta4_hud_fps_x10"),
+  const jint values[9] = {flag("gta4_hud_fps_x10"),
                           jint(extent >> 48),
                           jint((extent >> 32) & 0xFFFF),
                           flag("gta4_hud_draw_total_x10"),
                           flag("gta4_hud_draw_cpu_x10"),
-                          flag("gta4_hud_gpu_wait_x10")};
-  jintArray result = env->NewIntArray(6);
-  if (result) env->SetIntArrayRegion(result, 0, 6, values);
+                          flag("gta4_hud_gpu_wait_x10"),
+                          flag("gta4_hud_screen_wait_x10"),
+                          flag("gta4_hud_submit_wait_x10"),
+                          flag("gta4_hud_gpu_busy_x10")};
+  jintArray result = env->NewIntArray(9);
+  if (result) env->SetIntArrayRegion(result, 0, 9, values);
   return result;
 }
 

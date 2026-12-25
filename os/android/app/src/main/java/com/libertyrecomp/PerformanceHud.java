@@ -38,7 +38,8 @@ final class PerformanceHud extends TextView implements Runnable {
 
     /**
      * {frames per second x10, render width, render height, then per frame in
-     * ms x10: draw thread total, its processor time, its GPU wait}.
+     * ms x10: draw thread total, its processor time, its GPU wait, its screen
+     * wait, its GPU send wait, and the GPU's own time}.
      */
     private static native int[] nativeStats();
 
@@ -86,10 +87,16 @@ final class PerformanceHud extends TextView implements Runnable {
                 double total = stats[3] / 10.0;
                 double cpu = stats[4] / 10.0;
                 double gpu = stats[5] / 10.0;
+                double screen = stats[6] / 10.0;
+                double send = stats[7] / 10.0;
+                String chip = stats[8] > 0
+                        ? String.format(Locale.ROOT, "%.0f ms", stats[8] / 10.0) : "unknown";
                 frame = String.format(Locale.ROOT,
-                        "Frame %.0f ms. Draw thread: %.0f working, %.0f waiting for GPU, "
-                                + "%.0f other",
-                        10000.0 / stats[0], cpu, gpu, Math.max(0, total - cpu - gpu));
+                        "Frame %.0f ms. Graphics chip needs %s\n"
+                                + "Draw thread: %.0f working. Waiting: screen %.0f, GPU %.0f, "
+                                + "send %.0f, other %.0f",
+                        10000.0 / stats[0], chip, cpu, screen, gpu, send,
+                        Math.max(0, total - cpu - gpu - screen - send));
             }
         } catch (UnsatisfiedLinkError e) {
             line.append("FPS -");
@@ -176,8 +183,11 @@ final class PerformanceHud extends TextView implements Runnable {
                     Math.round(100.0 * thread.ticks / mTicksPerSecond / seconds));
             String kind = mCoreKinds.get(thread.core);
             if (i > 0) text.append("  |  ");
-            text.append(thread.name).append(' ').append(percent).append("% on ")
-                    .append(kind != null ? kind + " " : "").append("core ").append(thread.core);
+            // "XThread361F2500" and "Main XThread (F..." are too long for one line.
+            String name = thread.name.startsWith("Main XThread") ? "Main"
+                    : thread.name.replace("XThread", "T");
+            text.append(name).append(' ').append(percent).append("% ")
+                    .append(kind != null ? kind : "core").append(' ').append(thread.core);
         }
         return text.toString();
     }
