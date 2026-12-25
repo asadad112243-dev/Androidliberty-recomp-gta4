@@ -94,6 +94,8 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_THERMAL_GUARD = "perf_thermal_guard";
     /** Launcher "Max FPS mode": the lightest picture, see {@link #MAX_FPS_ARGUMENTS}. */
     static final String EXTRA_MAX_FPS = "perf_max_fps";
+    /** Launcher "Fast-core pinning" (non-Adreno only). */
+    static final String EXTRA_PINNING = "perf_pinning";
     private static final String[] MAX_FPS_ARGUMENTS = {
             "--gta4_output_height_cap=480",
             "--gta4_native_upscaler=native",
@@ -319,6 +321,11 @@ public class LibertyActivity extends SDLActivity {
         if (water != 1 || environment != 1) {
             arguments.removeIf(a -> a.startsWith("--gta4_fps_guard="));
             arguments.add("--gta4_fps_guard=0");
+        }
+        if (intent.hasExtra(EXTRA_PINNING)) {
+            arguments.removeIf(a -> a.startsWith("--gta4_thread_pinning="));
+            arguments.add("--gta4_thread_pinning="
+                    + (intent.getBooleanExtra(EXTRA_PINNING, false) ? 2 : 0));
         }
         // Last, so it wins over args.txt and the choices above.
         if (intent.getBooleanExtra(EXTRA_MAX_FPS, false)) {

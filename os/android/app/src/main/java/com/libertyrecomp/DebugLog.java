@@ -1,11 +1,19 @@
 package com.libertyrecomp;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Log;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
@@ -75,6 +83,59 @@ final class DebugLog {
                 Log.i(TAG, "ended leftover log writer " + name);
             } catch (RuntimeException ignored) {
             }
+        }
+    }
+
+    /**
+     * Writes the newest debug log, with the settings it ran under, to one file in
+     * the public Downloads folder: many phones hide Android/data from file
+     * managers. Returns the file name, or null if there is no log or saving failed.
+     */
+    static String saveReport(Context context, File dataRoot) {
+        File[] logs = directory(dataRoot).listFiles((d, n) -> n.startsWith("debug-")
+                && n.endsWith(".log"));
+        if (logs == null || logs.length == 0) return null;
+        Arrays.sort(logs);
+        File newest = logs[logs.length - 1];
+        String name = "liberty-" + newest.getName().replace(".log", ".txt");
+        ContentResolver resolver = context.getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+        values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) return null;
+        try (OutputStream out = resolver.openOutputStream(uri)) {
+            append(out, new File(dataRoot, "last_launch.txt"));
+            append(out, new File(dataRoot, "args.txt"));
+            append(out, new File(dataRoot, "LibertyRecomp/native.toml"));
+            // logcat moves a full log aside; that older part comes first.
+            append(out, new File(newest.getPath() + ".1"));
+            append(out, newest);
+            return name;
+        } catch (IOException e) {
+            Log.e(TAG, "saving the report failed", e);
+            resolver.delete(uri, null, null);
+            return null;
+        }
+    }
+
+    /** Appends a file; of a long one only the start (device, settings) and the end. */
+    private static void append(OutputStream out, File file) throws IOException {
+        if (!file.isFile()) return;
+        out.write(("\n===== " + file.getName() + " =====\n").getBytes(StandardCharsets.UTF_8));
+        final long head = 200 * 1024, tail = 1024 * 1024;
+        try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
+            long length = in.length();
+            byte[] buffer = new byte[(int) Math.min(length, head + tail)];
+            if (length <= head + tail) {
+                in.readFully(buffer);
+            } else {
+                in.readFully(buffer, 0, (int) head);
+                in.seek(length - tail);
+                in.readFully(buffer, (int) head, (int) tail);
+            }
+            out.write(buffer);
         }
     }
 

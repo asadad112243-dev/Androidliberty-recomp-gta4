@@ -37,9 +37,10 @@
 # cost of sound lagging the picture by about a third of a second.
 --audio_maxqframes=64
 
-# Keep the two busiest threads (render + recorder) on the two Cortex-A76 cores
-# and everything else on the A55s. Raise to 3 or lower to 0 if it hurts.
---gta4_thread_pinning=2
+# 2 keeps the two busiest threads on the two Cortex-A76 cores and everything
+# else on the A55s. Off until measured on hardware; the launcher's "Fast-core
+# pinning" switch overrides this line.
+--gta4_thread_pinning=0
 # Lower the draw distance before the phone throttles, restore it when cool,
 # trading distant detail for steady clocks instead of sudden frame drops.
 --android_thermal_guard=true

@@ -282,6 +282,25 @@ public class LauncherActivity extends Activity {
         maxFps.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_MAX_FPS, on).apply());
         left.addView(maxFps, matchWrap(dp(4)));
+        if (!LibertyActivity.isAdrenoGpu()) {
+            android.widget.CheckBox pinning = styledCheck("Fast-core pinning",
+                    "Holds the two busiest threads on the two fast cores. Try the game "
+                            + "with this off and on, and keep the faster one.",
+                    perf.getBoolean(PERF_PINNING, false));
+            pinning.setOnCheckedChangeListener((box, on) ->
+                    perf.edit().putBoolean(PERF_PINNING, on).apply());
+            left.addView(pinning, matchWrap(dp(4)));
+        }
+
+        Button saveReport = button("Save log to Downloads", false);
+        saveReport.setOnClickListener(v -> new Thread(() -> {
+            String name = DebugLog.saveReport(this, mDataRoot);
+            mMain.post(() -> toast(name != null ? "Saved to Downloads: " + name
+                    : "No debug log yet. Use Play (Debug Log) first."));
+        }, "SaveReport").start());
+        LinearLayout.LayoutParams reportParams = new LinearLayout.LayoutParams(dp(260), dp(44));
+        reportParams.topMargin = dp(10);
+        left.addView(saveReport, reportParams);
 
         TextView debugNote = text("The debug log is saved to Android/data/" + getPackageName()
                 + "/files/" + DebugLog.DIRECTORY + "/. Attach the newest one when you open an issue "
@@ -1050,6 +1069,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_SUSTAINED = "sustained_performance";
     private static final String PERF_THERMAL_GUARD = "thermal_guard";
     private static final String PERF_MAX_FPS = "max_fps";
+    private static final String PERF_PINNING = "pinning";
     private static final String PERF_SAFE_MODE = "safe_mode";
     private static final String PERF_WATER_REFLECTIONS = "water_reflection_interval";
     private static final String PERF_OTHER_REFLECTIONS = "other_reflection_interval";
@@ -1236,6 +1256,10 @@ public class LauncherActivity extends Activity {
                             perf.getBoolean(PERF_THERMAL_GUARD, false));
                 }
                 intent.putExtra(LibertyActivity.EXTRA_MAX_FPS, perf.getBoolean(PERF_MAX_FPS, false));
+                if (!LibertyActivity.isAdrenoGpu()) {
+                    intent.putExtra(LibertyActivity.EXTRA_PINNING,
+                            perf.getBoolean(PERF_PINNING, false));
+                }
                 intent.putExtra(LibertyActivity.EXTRA_SAFE_MODE, perf.getBoolean(PERF_SAFE_MODE, false));
                 intent.putExtra(LibertyActivity.EXTRA_WATER_REFLECTION_INTERVAL,
                         perf.getInt(PERF_WATER_REFLECTIONS, 1));

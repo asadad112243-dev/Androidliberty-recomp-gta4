@@ -63,6 +63,11 @@ app's data folder (or clear app data) to pick up this profile.
   pedestrians at 0.2. Untested on hardware; expect visual bugs. Saving the in-game Display menu
   while it is on keeps these values after you switch it off.
 
+- **Fast-core pinning** (off by default): `gta4_thread_pinning=2`. It confines every other thread
+  to the Cortex-A55 cores, so compare frame rates with it off and on.
+- **Save log to Downloads**: the newest debug log plus settings in one file, without opening
+  `Android/data`.
+
 ## Requirement: Vulkan 1.2
 
 The renderer needs Vulkan 1.2. If the phone's Mali driver only offers 1.1 the game will not start;
