@@ -103,6 +103,10 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_SPEED_BOOST = "perf_speed_boost";
     /** Launcher "Don't wait for screen": no vsync and no 30 FPS pacing. */
     static final String EXTRA_NO_SCREEN_WAIT = "perf_no_screen_wait";
+    /** Launcher "Old drawing method": turns off record-ahead and parallel DXT decoding. */
+    static final String EXTRA_OLD_DRAWING = "perf_old_drawing";
+    private static final String[] OLD_DRAWING_ARGUMENTS = {
+            "--present_record_ahead=false", "--gta4_dxt_decode_helpers=0"};
     /** Launcher "360p picture". */
     static final String EXTRA_TINY_PICTURE = "perf_tiny_picture";
     private static final String[] NO_SCREEN_WAIT_ARGUMENTS = {
@@ -362,6 +366,9 @@ public class LibertyActivity extends SDLActivity {
         // After Max FPS mode, which asks for 480p.
         if (intent.getBooleanExtra(EXTRA_TINY_PICTURE, false)) {
             override(arguments, TINY_PICTURE_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_OLD_DRAWING, false)) {
+            override(arguments, OLD_DRAWING_ARGUMENTS);
         }
     }
 

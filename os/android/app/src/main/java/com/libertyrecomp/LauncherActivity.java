@@ -289,6 +289,13 @@ public class LauncherActivity extends Activity {
         noWait.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_NO_SCREEN_WAIT, on).apply());
         left.addView(noWait, matchWrap(dp(4)));
+        android.widget.CheckBox oldDrawing = styledCheck("Old drawing method",
+                "Undoes the newest speed change. Turn on if the game stutters, "
+                        + "freezes or looks wrong since the last update.",
+                perf.getBoolean(PERF_OLD_DRAWING, false));
+        oldDrawing.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_OLD_DRAWING, on).apply());
+        left.addView(oldDrawing, matchWrap(dp(4)));
         android.widget.CheckBox tiny = styledCheck("360p picture (test)",
                 "A blurrier picture. Shows whether the number of pixels limits the FPS.",
                 perf.getBoolean(PERF_TINY, false));
@@ -1100,6 +1107,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_HUD = "hud";
     private static final String PERF_SPEED_BOOST = "speed_boost";
     private static final String PERF_NO_SCREEN_WAIT = "no_screen_wait";
+    private static final String PERF_OLD_DRAWING = "old_drawing";
     private static final String PERF_TINY = "tiny_picture";
     private static final String PERF_SAFE_MODE = "safe_mode";
     private static final String PERF_WATER_REFLECTIONS = "water_reflection_interval";
@@ -1289,6 +1297,8 @@ public class LauncherActivity extends Activity {
                 intent.putExtra(LibertyActivity.EXTRA_HUD, perf.getBoolean(PERF_HUD, true));
                 intent.putExtra(LibertyActivity.EXTRA_NO_SCREEN_WAIT,
                         perf.getBoolean(PERF_NO_SCREEN_WAIT, false));
+                intent.putExtra(LibertyActivity.EXTRA_OLD_DRAWING,
+                        perf.getBoolean(PERF_OLD_DRAWING, false));
                 intent.putExtra(LibertyActivity.EXTRA_TINY_PICTURE,
                         perf.getBoolean(PERF_TINY, false));
                 intent.putExtra(LibertyActivity.EXTRA_SPEED_BOOST,
