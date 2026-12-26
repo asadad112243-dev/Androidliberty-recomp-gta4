@@ -12,14 +12,10 @@
 // Audio threads (known by name, or realtime) are never confined: on the
 // leftover cores they compete with streaming and loading, and the little cores
 // alone cannot decode XMA through a load spike.
-//
-// The same pass puts any other thread found at audio priority (nice -16 or
-// more urgent) back to -4. Priority is inherited by new threads, and busy game
-// threads at audio priority were skipped here as audio and competed with the
-// sound threads as equals. This part runs with pinning off too.
+// They are recognised by name, not priority: a phone can run every thread of
+// the app at nice -20.
 #include <dirent.h>
 #include <sched.h>
-#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -50,7 +46,6 @@ namespace {
 struct ThreadStat {
   uint64_t ticks = 0;
   bool audio = false;  // a sound thread or realtime: left on every core
-  bool too_urgent = false;  // not a sound thread, yet at audio priority
   long nice = 0;
   long core = -1;      // the core it last ran on
 };
@@ -87,7 +82,7 @@ ThreadStat ReadThreadStat(pid_t tid) {
     }
   }
   const bool realtime = policy == 1 || policy == 2;
-  return {utime + stime, sound || realtime, !sound && !realtime && nice <= -16, nice, core};
+  return {utime + stime, sound || realtime, nice, core};
 }
 
 long ReadSysfsLong(const char* format, int cpu) {
@@ -175,22 +170,6 @@ bool StillOn(pid_t tid, int cpu) {
   return CPU_COUNT(&set) == 1 && CPU_ISSET(cpu, &set);
 }
 
-void LowerToDisplayPriority(pid_t tid, long nice) {
-  static unsigned reported = 0;
-  const int result = setpriority(PRIO_PROCESS, tid, -4);
-  if (reported >= 32) return;
-  ++reported;
-  char path[64], name[32] = "?";
-  std::snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
-  if (FILE* file = std::fopen(path, "r")) {
-    if (std::fgets(name, sizeof(name), file)) name[std::strcspn(name, "\n")] = 0;
-    std::fclose(file);
-  }
-  __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                      "game-priority %s tid=%d nice %ld -> -4 result=%d", name, int(tid), nice,
-                      result);
-}
-
 // First line of a /proc or /sys file, "?" when it is closed to apps.
 std::string ReadLine(const std::string& path) {
   char line[128] = {};
@@ -263,7 +242,6 @@ void PinningLoop() {
         const pid_t tid = pid_t(std::atoi(entry->d_name));
         if (tid <= 0) continue;
         const ThreadStat stat = ReadThreadStat(tid);
-        if (stat.too_urgent) LowerToDisplayPriority(tid, stat.nice);
         const uint64_t ticks = stat.ticks;
         current[tid] = ticks;
         if (stat.audio) {
