@@ -236,6 +236,14 @@ void PowerLoop() {
   float headroom = __builtin_nanf("");
   float gpu_temperature = __builtin_nanf("");
   double guard_saved_scale = 0.0;  // the draw distance the guard lowered; 0 = not lowered
+  double guard_lowered_scale = 0.0;  // what the guard set it to
+  // Puts the old draw distance back, unless the player has chosen another one
+  // since the guard lowered it.
+  const auto restore_draw_distance = [&] {
+    if (std::abs(REXCVAR_GET(gta4_draw_distance_scale) - guard_lowered_scale) < 0.001)
+      rex::cvar::SetFlagByName("gta4_draw_distance_scale", std::to_string(guard_saved_scale));
+    guard_saved_scale = 0.0;
+  };
   double reported_sum_ms = 0.0;
   uint32_t reported = 0;
 
@@ -279,21 +287,23 @@ void PowerLoop() {
         if (REXCVAR_GET(android_thermal_guard) && (hot || cool || guard_saved_scale)) {
           if (!guard_saved_scale && hot) {
             guard_saved_scale = REXCVAR_GET(gta4_draw_distance_scale);
-            const double lowered = std::max(0.5, guard_saved_scale * 0.7);
+            // Never above the current value: it can already be under 0.5.
+            const double lowered =
+                std::min(guard_saved_scale, std::max(0.5, guard_saved_scale * 0.7));
+            guard_lowered_scale = lowered;
             rex::cvar::SetFlagByName("gta4_draw_distance_scale", std::to_string(lowered));
             __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                                 "thermal-guard: headroom %.2f gpu %.1fC, draw distance %.2f -> %.2f",
                                 headroom, gpu_temperature, guard_saved_scale, lowered);
           } else if (guard_saved_scale && cool) {
-            rex::cvar::SetFlagByName("gta4_draw_distance_scale", std::to_string(guard_saved_scale));
+            restore_draw_distance();
             __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                                "thermal-guard: headroom %.2f gpu %.1fC, draw distance restored to %.2f",
-                                headroom, gpu_temperature, guard_saved_scale);
-            guard_saved_scale = 0.0;
+                                "thermal-guard: headroom %.2f gpu %.1fC, cooled, draw distance %.2f",
+                                headroom, gpu_temperature,
+                                double(REXCVAR_GET(gta4_draw_distance_scale)));
           }
         } else if (guard_saved_scale && !REXCVAR_GET(android_thermal_guard)) {
-          rex::cvar::SetFlagByName("gta4_draw_distance_scale", std::to_string(guard_saved_scale));
-          guard_saved_scale = 0.0;
+          restore_draw_distance();
         }
       }
     }

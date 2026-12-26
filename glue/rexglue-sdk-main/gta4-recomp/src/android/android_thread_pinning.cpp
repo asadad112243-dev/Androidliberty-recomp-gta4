@@ -270,9 +270,11 @@ void PinningLoop() {
           audio.push_back(tid);
           continue;
         }
+        // A thread not seen last time started since then, so all its time is
+        // recent. Counting it as idle put new busy threads on the slow cores.
         const auto old = previous.find(tid);
-        usage.emplace_back(old != previous.end() && ticks >= old->second ? ticks - old->second : 0,
-                           tid);
+        usage.emplace_back(
+            old != previous.end() && ticks >= old->second ? ticks - old->second : ticks, tid);
       }
       closedir(directory);
     }

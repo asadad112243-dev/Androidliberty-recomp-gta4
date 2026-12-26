@@ -25,6 +25,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -690,6 +691,14 @@ public class LibertyActivity extends SDLActivity {
     };
     private static final String CONFIG_RESET_MARKER = ".display_settings_0591";
 
+    /** Replaces a settings file in one step: a killed process leaves the old or the new one. */
+    private static void writeAtomically(File file, List<String> lines) throws IOException {
+        File temporary = new File(file.getPath() + ".tmp");
+        Files.write(temporary.toPath(), lines, StandardCharsets.UTF_8);
+        Files.move(temporary.toPath(), file.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
+
     private static void migrateConfig(File file) {
         if (!file.isFile()) return;
         try {
@@ -699,22 +708,22 @@ public class LibertyActivity extends SDLActivity {
                 changed |= lines.removeIf(line -> cleanLine(line).equals(removal));
             }
             File marker = new File(file.getParentFile(), CONFIG_RESET_MARKER);
-            if (!marker.exists()) {
+            boolean firstReset = !marker.exists();
+            if (firstReset) {
                 for (String key : CONFIG_ONE_TIME_RESETS) {
                     changed |= lines.removeIf(line -> {
                         String clean = cleanLine(line);
                         return clean.startsWith(key + " =") || clean.startsWith(key + "=");
                     });
                 }
-                try {
-                    marker.createNewFile();
-                } catch (IOException e) {
-                    Log.w(TAG, "cannot create " + marker, e);
-                }
             }
             if (changed) {
-                Files.write(file.toPath(), lines, StandardCharsets.UTF_8);
+                writeAtomically(file, lines);
                 Log.i(TAG, "removed old launch defaults from " + file);
+            }
+            // Only after the file is written, so an interrupted run resets again.
+            if (firstReset && !marker.createNewFile()) {
+                Log.w(TAG, "cannot create " + marker);
             }
         } catch (IOException e) {
             Log.w(TAG, "cannot update " + file, e);
@@ -740,7 +749,7 @@ public class LibertyActivity extends SDLActivity {
                 }
             }
             if (changed) {
-                Files.write(file.toPath(), lines, StandardCharsets.UTF_8);
+                writeAtomically(file, lines);
                 Log.i(TAG, "updated old defaults in " + file);
             }
         } catch (IOException e) {
