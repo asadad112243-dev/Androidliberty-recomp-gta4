@@ -46,10 +46,19 @@ jobs:
       # Android only installs an update signed with the same key. Keep the debug
       # key between runs (GitHub drops a cache unused for 7 days).
       - name: Keep the signing key
+        id: signing-key
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: debug-keystore-v1
+
+      # A new key would make an APK that cannot update the installed app, and
+      # uninstalling deletes the game files. Stop before the long build.
+      - name: Refuse to change the signing key
+        if: github.ref == 'refs/heads/phone-fixes' && steps.signing-key.outputs.cache-hit != 'true'
+        run: |
+          echo "::error::The saved signing key is gone, so this APK could not update the installed app."
+          exit 1
 
       - name: Create the signing key if there is none
         run: |
@@ -83,7 +92,10 @@ jobs:
       - name: Package the APK
         run: bash os/android/scripts/build_apk.sh
 
+      # Other branches have no access to that key: their builds only check that
+      # the code compiles, and must not be installed.
       - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/phone-fixes'
         with:
           name: LibertyRecomp-android
           path: os/android/app/build/outputs/apk/debug/app-debug.apk
