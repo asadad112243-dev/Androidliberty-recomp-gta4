@@ -9,16 +9,23 @@
 // remaining cores. Threads are re-ranked continuously, so roles that move
 // between threads (loading, cutscenes) follow.
 //
-// Audio threads (ours at nice -16, AAudio's realtime callback) are never
-// confined: on the leftover cores they compete with streaming and loading,
-// and the little cores alone cannot decode XMA through a load spike.
+// Audio threads (known by name, or realtime) are never confined: on the
+// leftover cores they compete with streaming and loading, and the little cores
+// alone cannot decode XMA through a load spike.
+//
+// The same pass puts any other thread found at audio priority (nice -16 or
+// more urgent) back to -4. Priority is inherited by new threads, and busy game
+// threads at audio priority were skipped here as audio and competed with the
+// sound threads as equals. This part runs with pinning off too.
 #include <dirent.h>
 #include <sched.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -42,7 +49,9 @@ namespace {
 
 struct ThreadStat {
   uint64_t ticks = 0;
-  bool audio = false;  // high priority or realtime: left on every core
+  bool audio = false;  // a sound thread or realtime: left on every core
+  bool too_urgent = false;  // not a sound thread, yet at audio priority
+  long nice = 0;
   long core = -1;      // the core it last ran on
 };
 
@@ -55,9 +64,14 @@ ThreadStat ReadThreadStat(pid_t tid) {
   const size_t length = std::fread(buffer, 1, sizeof(buffer) - 1, file);
   std::fclose(file);
   buffer[length] = 0;
+  const char* open = std::strchr(buffer, '(');
   // Fields after the parenthesized name: state is field 3, utime 14, stime 15.
   const char* p = std::strrchr(buffer, ')');
-  if (!p) return {};
+  if (!p || !open || open > p) return {};
+  std::string name(open + 1, p);
+  for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+  const bool sound = name.find("audio") != std::string::npos ||
+                     name.find("xma") != std::string::npos;
   // Field 19 is nice, 39 the core, 41 the scheduling policy (1 FIFO, 2 RR).
   unsigned long long utime = 0, stime = 0;
   long nice = 0, policy = 0, core = -1;
@@ -72,7 +86,8 @@ ThreadStat ReadThreadStat(pid_t tid) {
       if (field == 41) policy = std::strtol(c + 1, nullptr, 10);
     }
   }
-  return {utime + stime, nice <= -16 ||policy == 1 || policy == 2, core};
+  const bool realtime = policy == 1 || policy == 2;
+  return {utime + stime, sound || realtime, !sound && !realtime && nice <= -16, nice, core};
 }
 
 long ReadSysfsLong(const char* format, int cpu) {
@@ -160,6 +175,22 @@ bool StillOn(pid_t tid, int cpu) {
   return CPU_COUNT(&set) == 1 && CPU_ISSET(cpu, &set);
 }
 
+void LowerToDisplayPriority(pid_t tid, long nice) {
+  static unsigned reported = 0;
+  const int result = setpriority(PRIO_PROCESS, tid, -4);
+  if (reported >= 32) return;
+  ++reported;
+  char path[64], name[32] = "?";
+  std::snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
+  if (FILE* file = std::fopen(path, "r")) {
+    if (std::fgets(name, sizeof(name), file)) name[std::strcspn(name, "\n")] = 0;
+    std::fclose(file);
+  }
+  __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                      "game-priority %s tid=%d nice %ld -> -4 result=%d", name, int(tid), nice,
+                      result);
+}
+
 // First line of a /proc or /sys file, "?" when it is closed to apps.
 std::string ReadLine(const std::string& path) {
   char line[128] = {};
@@ -200,13 +231,14 @@ void ReportWatched(const std::vector<Watched>& watched, unsigned checks, unsigne
                       system.release);
   for (const Watched& thread : watched) {
     const std::string task = "/proc/self/task/" + std::to_string(thread.tid) + "/";
+    const ThreadStat stat = ReadThreadStat(thread.tid);
     cpu_set_t allowed;
     CPU_ZERO(&allowed);
     if (syscall(__NR_sched_getaffinity, thread.tid, sizeof(allowed), &allowed) < 0) continue;
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                        "thread-pinning check: %s asked %s allowed %s ran on %ld group %s",
+                        "thread-pinning check: %s asked %s allowed %s ran on %ld nice %ld group %s",
                         ReadLine(task + "comm").c_str(), CoreList(thread.asked).c_str(),
-                        CoreList(allowed).c_str(), ReadThreadStat(thread.tid).core,
+                        CoreList(allowed).c_str(), stat.core, stat.nice,
                         ReadLine(task + "cpuset").c_str());
   }
 }
@@ -231,6 +263,7 @@ void PinningLoop() {
         const pid_t tid = pid_t(std::atoi(entry->d_name));
         if (tid <= 0) continue;
         const ThreadStat stat = ReadThreadStat(tid);
+        if (stat.too_urgent) LowerToDisplayPriority(tid, stat.nice);
         const uint64_t ticks = stat.ticks;
         current[tid] = ticks;
         if (stat.audio) {
