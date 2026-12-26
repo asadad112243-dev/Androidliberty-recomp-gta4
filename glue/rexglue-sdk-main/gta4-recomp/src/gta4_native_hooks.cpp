@@ -5356,14 +5356,14 @@ std::string ShadowTargetFetch(uint8_t* base, uint32_t texture) {
 
 bool ShadowTraceActive(uint8_t* base) {
   const uint32_t frames = REXCVAR_GET(gta4_trace_shadow_targets);
+  if (!frames) {
+    g_shadow_trace_value = 0;
+    return false;
+  }
   static std::atomic<uint32_t> heartbeat{0};
   if ((heartbeat.fetch_add(1, std::memory_order_relaxed) & 0x3FFF) == 0) {
     SHADOW_TRACE("shadow-trace: heartbeat value={} frame={}", frames,
                  GetNativeLightSubmittedFrame(base));
-  }
-  if (!frames) {
-    g_shadow_trace_value = 0;
-    return false;
   }
   const uint32_t frame = GetNativeLightSubmittedFrame(base);
   if (g_shadow_trace_value != frames) {
