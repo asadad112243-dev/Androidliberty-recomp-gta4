@@ -127,6 +127,7 @@
 #include "native_msaa_policy.h"
 #include "native_resolve_policy.h"
 #include "native_resolve_sync.h"
+#include "native_row_workers.h"
 #include "resolve_convert_msaa_ps.h"
 #include "resolve_convert_ps.h"
 #include "resolve_convert_hdr_msaa_ps.h"
@@ -257,6 +258,11 @@ REXCVAR_DEFINE_BOOL(gta4_native_ubo_shared_constants, true, "GTA IV/Graphics/Nat
                     "Read the shared constants (descriptor indices, LOD biases, booleans, alpha "
                     "threshold) through a uniform buffer instead of device-address loads "
                     "(applies when shaders load)");
+REXCVAR_DEFINE_UINT32(gta4_dxt_decode_helpers, 2, "GTA IV/Graphics/Native Renderer",
+                      "Helper threads that decode large DXT textures together with the capturing "
+                      "thread, on GPUs without BC support (0 decodes on one thread)")
+    .range(0, 6)
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_BOOL(gta4_native_gpu_detile, true, "GTA IV/Graphics/Native Renderer",
                     "Capture textures as raw guest bytes and untile/byte-swap them on the GPU "
                     "(compute) instead of on the capturing title thread");
@@ -5597,6 +5603,41 @@ namespace {
 // Set while a capture repeats itself on the CPU path after its GPU-detile
 // attempt could not describe a subresource.
 thread_local bool t_force_cpu_texture_detile = false;
+
+// Below this many blocks (256x256 texels), waking helpers costs more than it saves.
+constexpr uint32_t kParallelDxtMinimumBlocks = 4096;
+constexpr uint32_t kDxtRowsPerChunk = 4;
+
+NativeRowWorkers& DxtDecodeWorkers() {
+  static NativeRowWorkers workers(REXCVAR_GET(gta4_dxt_decode_helpers));
+  return workers;
+}
+
+#if REX_PLATFORM_ANDROID
+// What DXT decoding costs, written every ten seconds in which any happened.
+void ReportDxtDecode(uint64_t elapsed_ns, uint64_t texels) {
+  static std::mutex mutex;
+  static uint64_t window_start = 0, total_ns = 0, largest_ns = 0, total_texels = 0;
+  static uint32_t images = 0;
+  std::lock_guard lock(mutex);
+  const uint64_t now = FrameTimelineNow();
+  if (!window_start) window_start = now;
+  total_ns += elapsed_ns;
+  largest_ns = std::max(largest_ns, elapsed_ns);
+  total_texels += texels;
+  ++images;
+  if (now - window_start >= 10000000000ull) {
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "dxt-decode: %u images, %.1f megapixels in %.1f ms (longest %.1f ms) "
+                        "over %.0f s",
+                        images, double(total_texels) / 1e6, double(total_ns) / 1e6,
+                        double(largest_ns) / 1e6, double(now - window_start) / 1e9);
+    window_start = now;
+    total_ns = largest_ns = total_texels = 0;
+    images = 0;
+  }
+}
+#endif
 }  // namespace
 
 std::shared_ptr<const Gta4NativeGraphicsSystem::NativeTextureResource>
@@ -6103,87 +6144,110 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
       } else {
       payload.resize(payload_offset + static_cast<size_t>(subresource_payload_size), uint8_t{});
       uint8_t* destination = payload.data() + payload_offset;
-      for (uint32_t block_z = 0; block_z < mip_depth; ++block_z) {
-        for (uint32_t block_y = 0; block_y < copy_block_height; ++block_y) {
-          for (uint32_t block_x = 0; block_x < copy_block_width; ++block_x) {
-            const uint32_t source_x = packed_offset_x + block_x;
-            const uint32_t source_y = packed_offset_y + block_y;
-            int32_t source_offset;
-            if (info.is_tiled) {
-              source_offset = is_3d ? texture_util::GetTiledOffset3D(
-                                          int32_t(source_x), int32_t(source_y), int32_t(block_z),
-                                          guest_extent.block_pitch_h, guest_extent.block_pitch_v,
-                                          guest_bytes_per_block_log2)
-                                    : texture_util::GetTiledOffset2D(
-                                          int32_t(source_x), int32_t(source_y),
-                                          guest_extent.block_pitch_h, guest_bytes_per_block_log2);
-            } else {
-              source_offset = int32_t(
-                  ((block_z * guest_extent.block_pitch_v + source_y) * guest_extent.block_pitch_h +
-                   source_x) *
-                  guest_bytes_per_block);
-            }
-            if (source_offset < 0) {
-              return reject("source-offset");
-            }
-            const uint8_t* source_block = layer_source + uint32_t(source_offset);
-            const size_t host_slice_offset = size_t(block_z) * host_extent.block_height *
-                                             host_extent.block_pitch_h * host_bytes_per_block;
-            if (convert_block_to_pixels) {
-              const size_t destination_offset =
-                  host_slice_offset +
-                  size_t(block_y * guest_format_info->block_height) * host_extent.block_pitch_h *
-                      host_bytes_per_block +
-                  size_t(block_x * guest_format_info->block_width) * host_bytes_per_block;
-              const size_t destination_pitch =
-                  size_t(host_extent.block_pitch_h) * host_bytes_per_block;
-              if (decode_dxt) {
-                void* const texels = destination + destination_offset;
-                if (decode_dxt1_16bit) {
-                  texture_conversion::ConvertTexelDXT1ToA1R5G5B5(info.endianness, texels,
-                                                                 source_block, destination_pitch);
-                } else if (base_format == xenos::TextureFormat::k_DXT1) {
-                  texture_conversion::ConvertTexelDXT1ToR8G8B8A8(info.endianness, texels,
-                                                                 source_block, destination_pitch);
-                } else if (base_format == xenos::TextureFormat::k_DXT2_3) {
-                  texture_conversion::ConvertTexelDXT2_3ToR8G8B8A8(
-                      info.endianness, texels, source_block, destination_pitch);
-                } else if (base_format == xenos::TextureFormat::k_DXT4_5) {
-                  texture_conversion::ConvertTexelDXT4_5ToR8G8B8A8(
-                      info.endianness, texels, source_block, destination_pitch);
-                } else {
-                  texture_conversion::ConvertTexelDXT3AToR8G8B8A8(info.endianness, texels,
-                                                                  source_block, destination_pitch);
-                }
-              } else if (base_format == xenos::TextureFormat::k_CTX1) {
-                texture_conversion::ConvertTexelCTX1ToR8G8(info.endianness,
-                                                           destination + destination_offset,
-                                                           source_block, destination_pitch);
-              } else if (base_format == xenos::TextureFormat::k_DXN) {
-                texture_conversion::ConvertTexelDXNToR8G8(info.endianness,
-                                                          destination + destination_offset,
-                                                          source_block, destination_pitch);
+      // Each row of blocks writes its own pixels, so rows can run in parallel.
+      std::atomic<bool> bad_source_offset{false};
+      const auto convert_row = [&](uint32_t row) {
+        const uint32_t block_z = row / copy_block_height;
+        const uint32_t block_y = row % copy_block_height;
+        for (uint32_t block_x = 0; block_x < copy_block_width; ++block_x) {
+          const uint32_t source_x = packed_offset_x + block_x;
+          const uint32_t source_y = packed_offset_y + block_y;
+          int32_t source_offset;
+          if (info.is_tiled) {
+            source_offset = is_3d ? texture_util::GetTiledOffset3D(
+                                        int32_t(source_x), int32_t(source_y), int32_t(block_z),
+                                        guest_extent.block_pitch_h, guest_extent.block_pitch_v,
+                                        guest_bytes_per_block_log2)
+                                  : texture_util::GetTiledOffset2D(
+                                        int32_t(source_x), int32_t(source_y),
+                                        guest_extent.block_pitch_h, guest_bytes_per_block_log2);
+          } else {
+            source_offset = int32_t(
+                ((block_z * guest_extent.block_pitch_v + source_y) * guest_extent.block_pitch_h +
+                 source_x) *
+                guest_bytes_per_block);
+          }
+          if (source_offset < 0) {
+            bad_source_offset.store(true, std::memory_order_relaxed);
+            return;
+          }
+          const uint8_t* source_block = layer_source + uint32_t(source_offset);
+          const size_t host_slice_offset = size_t(block_z) * host_extent.block_height *
+                                           host_extent.block_pitch_h * host_bytes_per_block;
+          if (convert_block_to_pixels) {
+            const size_t destination_offset =
+                host_slice_offset +
+                size_t(block_y * guest_format_info->block_height) * host_extent.block_pitch_h *
+                    host_bytes_per_block +
+                size_t(block_x * guest_format_info->block_width) * host_bytes_per_block;
+            const size_t destination_pitch =
+                size_t(host_extent.block_pitch_h) * host_bytes_per_block;
+            if (decode_dxt) {
+              void* const texels = destination + destination_offset;
+              if (decode_dxt1_16bit) {
+                texture_conversion::ConvertTexelDXT1ToA1R5G5B5(info.endianness, texels,
+                                                               source_block, destination_pitch);
+              } else if (base_format == xenos::TextureFormat::k_DXT1) {
+                texture_conversion::ConvertTexelDXT1ToR8G8B8A8(info.endianness, texels,
+                                                               source_block, destination_pitch);
+              } else if (base_format == xenos::TextureFormat::k_DXT2_3) {
+                texture_conversion::ConvertTexelDXT2_3ToR8G8B8A8(
+                    info.endianness, texels, source_block, destination_pitch);
+              } else if (base_format == xenos::TextureFormat::k_DXT4_5) {
+                texture_conversion::ConvertTexelDXT4_5ToR8G8B8A8(
+                    info.endianness, texels, source_block, destination_pitch);
               } else {
-                texture_conversion::ConvertTexelDXT5AToR8(info.endianness,
-                                                          destination + destination_offset,
-                                                          source_block, destination_pitch);
+                texture_conversion::ConvertTexelDXT3AToR8G8B8A8(info.endianness, texels,
+                                                                source_block, destination_pitch);
               }
-            } else if (base_format == xenos::TextureFormat::k_DXT3A) {
-              const size_t destination_offset =
-                  host_slice_offset +
-                  size_t(block_y * host_extent.block_pitch_h + block_x) * host_bytes_per_block;
-              texture_conversion::ConvertTexelDXT3AToDXT3(info.endianness,
-                                                          destination + destination_offset,
-                                                          source_block, host_bytes_per_block);
+            } else if (base_format == xenos::TextureFormat::k_CTX1) {
+              texture_conversion::ConvertTexelCTX1ToR8G8(info.endianness,
+                                                         destination + destination_offset,
+                                                         source_block, destination_pitch);
+            } else if (base_format == xenos::TextureFormat::k_DXN) {
+              texture_conversion::ConvertTexelDXNToR8G8(info.endianness,
+                                                        destination + destination_offset,
+                                                        source_block, destination_pitch);
             } else {
-              const size_t destination_offset =
-                  host_slice_offset +
-                  size_t(block_y * host_extent.block_pitch_h + block_x) * host_bytes_per_block;
-              texture_conversion::CopySwapBlock(info.endianness, destination + destination_offset,
-                                                source_block, host_bytes_per_block);
+              texture_conversion::ConvertTexelDXT5AToR8(info.endianness,
+                                                        destination + destination_offset,
+                                                        source_block, destination_pitch);
             }
+          } else if (base_format == xenos::TextureFormat::k_DXT3A) {
+            const size_t destination_offset =
+                host_slice_offset +
+                size_t(block_y * host_extent.block_pitch_h + block_x) * host_bytes_per_block;
+            texture_conversion::ConvertTexelDXT3AToDXT3(info.endianness,
+                                                        destination + destination_offset,
+                                                        source_block, host_bytes_per_block);
+          } else {
+            const size_t destination_offset =
+                host_slice_offset +
+                size_t(block_y * host_extent.block_pitch_h + block_x) * host_bytes_per_block;
+            texture_conversion::CopySwapBlock(info.endianness, destination + destination_offset,
+                                              source_block, host_bytes_per_block);
           }
         }
+      };
+      const uint32_t row_count = mip_depth * copy_block_height;
+      if (decode_dxt) {
+#if REX_PLATFORM_ANDROID
+        const uint64_t decode_begin_ns = FrameTimelineNow();
+#endif
+        if (uint64_t(row_count) * copy_block_width >= kParallelDxtMinimumBlocks) {
+          DxtDecodeWorkers().ForEachRow(row_count, kDxtRowsPerChunk, convert_row);
+        } else {
+          for (uint32_t row = 0; row < row_count; ++row) convert_row(row);
+        }
+#if REX_PLATFORM_ANDROID
+        ReportDxtDecode(FrameTimelineNow() - decode_begin_ns,
+                        uint64_t(row_count) * copy_block_width * 16);
+#endif
+      } else {
+        for (uint32_t row = 0; row < row_count; ++row) convert_row(row);
+      }
+      if (bad_source_offset.load(std::memory_order_relaxed)) {
+        return reject("source-offset");
       }
       }  // cpu_convert
 
