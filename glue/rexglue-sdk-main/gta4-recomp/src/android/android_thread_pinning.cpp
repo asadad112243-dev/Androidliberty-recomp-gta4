@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <sched.h>
 #include <sys/syscall.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -41,6 +43,7 @@ namespace {
 struct ThreadStat {
   uint64_t ticks = 0;
   bool audio = false;  // high priority or realtime: left on every core
+  long core = -1;      // the core it last ran on
 };
 
 ThreadStat ReadThreadStat(pid_t tid) {
@@ -55,9 +58,9 @@ ThreadStat ReadThreadStat(pid_t tid) {
   // Fields after the parenthesized name: state is field 3, utime 14, stime 15.
   const char* p = std::strrchr(buffer, ')');
   if (!p) return {};
-  // Field 19 is nice, 41 the scheduling policy (1 FIFO, 2 RR).
+  // Field 19 is nice, 39 the core, 41 the scheduling policy (1 FIFO, 2 RR).
   unsigned long long utime = 0, stime = 0;
-  long nice = 0, policy = 0;
+  long nice = 0, policy = 0, core = -1;
   int field = 2;
   for (const char* c = p + 1; *c && field < 41; ++c) {
     if (*c == ' ') {
@@ -65,10 +68,11 @@ ThreadStat ReadThreadStat(pid_t tid) {
       if (field == 14) utime = std::strtoull(c + 1, nullptr, 10);
       if (field == 15) stime = std::strtoull(c + 1, nullptr, 10);
       if (field == 19) nice = std::strtol(c + 1, nullptr, 10);
+      if (field == 39) core = std::strtol(c + 1, nullptr, 10);
       if (field == 41) policy = std::strtol(c + 1, nullptr, 10);
     }
   }
-  return {utime + stime, nice <= -16 ||policy == 1 || policy == 2};
+  return {utime + stime, nice <= -16 ||policy == 1 || policy == 2, core};
 }
 
 long ReadSysfsLong(const char* format, int cpu) {
@@ -156,6 +160,57 @@ bool StillOn(pid_t tid, int cpu) {
   return CPU_COUNT(&set) == 1 && CPU_ISSET(cpu, &set);
 }
 
+// First line of a /proc or /sys file, "?" when it is closed to apps.
+std::string ReadLine(const std::string& path) {
+  char line[128] = {};
+  if (FILE* file = std::fopen(path.c_str(), "r")) {
+    if (!std::fgets(line, sizeof(line), file)) line[0] = 0;
+    std::fclose(file);
+  }
+  line[std::strcspn(line, "\n")] = 0;
+  return line[0] ? line : "?";
+}
+
+std::string CoreList(const cpu_set_t& set) {
+  std::string list;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    if (!CPU_ISSET(cpu, &set)) continue;
+    if (!list.empty()) list += ',';
+    list += std::to_string(cpu);
+  }
+  return list.empty() ? "?" : list;
+}
+
+// What was asked for one of the busiest threads, checked two seconds later.
+struct Watched {
+  pid_t tid;
+  cpu_set_t asked;
+};
+
+// Writes to the log why pinning does or does not hold: for each watched thread
+// the cores asked for, the cores the system now allows, the core it last ran on
+// and its core group (cpuset).
+void ReportWatched(const std::vector<Watched>& watched, unsigned checks, unsigned outside) {
+  utsname system{};
+  uname(&system);
+  __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                      "thread-pinning check: ran outside the asked cores %u of %u times; "
+                      "cores online %s; kernel %s",
+                      outside, checks, ReadLine("/sys/devices/system/cpu/online").c_str(),
+                      system.release);
+  for (const Watched& thread : watched) {
+    const std::string task = "/proc/self/task/" + std::to_string(thread.tid) + "/";
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (syscall(__NR_sched_getaffinity, thread.tid, sizeof(allowed), &allowed) < 0) continue;
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "thread-pinning check: %s asked %s allowed %s ran on %ld group %s",
+                        ReadLine(task + "comm").c_str(), CoreList(thread.asked).c_str(),
+                        CoreList(allowed).c_str(), ReadThreadStat(thread.tid).core,
+                        ReadLine(task + "cpuset").c_str());
+  }
+}
+
 void PinningLoop() {
   const std::vector<int> cores = CoresByMaxFrequency();
   if (cores.size() < 6) return;
@@ -163,6 +218,8 @@ void PinningLoop() {
   uint32_t applied = 0;
   std::vector<std::pair<pid_t, int>> held;  // pinned threads and their cores
   bool reported_reset = false;
+  std::vector<Watched> watched;
+  unsigned passes = 0, checks = 0, outside = 0;
   for (;;) {
     std::this_thread::sleep_for(std::chrono::seconds(2));
     const uint32_t pinned = std::min<uint32_t>(REXCVAR_GET(gta4_thread_pinning), 4);
@@ -195,6 +252,18 @@ void PinningLoop() {
       }
     }
     held.clear();
+    for (const Watched& thread : watched) {
+      const long core = ReadThreadStat(thread.tid).core;
+      if (core < 0 || core >= CPU_SETSIZE) continue;  // the thread has ended
+      ++checks;
+      if (!CPU_ISSET(core, &thread.asked)) ++outside;
+    }
+    // Every ten seconds while pinning is on.
+    if (!watched.empty() && ++passes % 5 == 0) {
+      ReportWatched(watched, checks, outside);
+      checks = outside = 0;
+    }
+    watched.clear();
     if (!pinned && !applied) continue;
     std::sort(usage.rbegin(), usage.rend());
     cpu_set_t rest;
@@ -212,6 +281,7 @@ void PinningLoop() {
         set = rest;
       }
       SetAffinity(usage[i].second, set);
+      if (pinned && i < 4) watched.push_back({usage[i].second, set});
     }
     cpu_set_t all;
     CPU_ZERO(&all);
