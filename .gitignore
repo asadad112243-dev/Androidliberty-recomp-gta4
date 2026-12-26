@@ -712,6 +712,7 @@ run.pid
 
 # Scripts
 scripts/
+!/os/android/scripts/
 
 # Execution captures, investigation reports, and local server state are not source.
 /captures/

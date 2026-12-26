@@ -127,6 +127,7 @@
 #include "native_msaa_policy.h"
 #include "native_resolve_policy.h"
 #include "native_resolve_sync.h"
+#include "native_row_workers.h"
 #include "resolve_convert_msaa_ps.h"
 #include "resolve_convert_ps.h"
 #include "resolve_convert_hdr_msaa_ps.h"
@@ -219,6 +220,22 @@ REXCVAR_DEFINE_BOOL(gta4_native_lazy_constant_hash, true, "GTA IV/Graphics/Nativ
 REXCVAR_DEFINE_UINT32(gta4_native_water_reflection_min_indices, 0, "GTA IV/Graphics/Reflections",
                       "Skip indexed draws with fewer indices than this in the water reflection "
                       "capture (0 = draw everything)");
+// Written by the renderer once a second; the Android on-screen display reads it.
+REXCVAR_DEFINE_UINT32(gta4_hud_fps_x10, 0, "GTA IV/Diagnostics",
+                      "Presented frames per second x10 over the last second (read-only)");
+// Where the draw thread's time goes, per frame, in ms x10 (also for the display).
+REXCVAR_DEFINE_UINT32(gta4_hud_draw_total_x10, 0, "GTA IV/Diagnostics",
+                      "Time the draw thread spends on one frame, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_draw_cpu_x10, 0, "GTA IV/Diagnostics",
+                      "Processor time of the draw thread in one frame, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_gpu_wait_x10, 0, "GTA IV/Diagnostics",
+                      "Time the draw thread waits for the GPU in one frame, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_screen_wait_x10, 0, "GTA IV/Diagnostics",
+                      "Time the draw thread is blocked putting one frame on screen, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_submit_wait_x10, 0, "GTA IV/Diagnostics",
+                      "Time the draw thread is blocked sending one frame to the GPU, ms x10 (read-only)");
+REXCVAR_DEFINE_UINT32(gta4_hud_gpu_busy_x10, 0, "GTA IV/Diagnostics",
+                      "GPU time of one frame's main command buffer, ms x10 (read-only)");
 // Off by default: small objects (bottles, poles, litter) lose their shadows.
 REXCVAR_DEFINE_BOOL(gta4_native_frame_timeline, false, "GTA IV/Diagnostics",
                     "Log per-frame stage times (guest present, worker handoff, recorder start, "
@@ -241,6 +258,11 @@ REXCVAR_DEFINE_BOOL(gta4_native_ubo_shared_constants, true, "GTA IV/Graphics/Nat
                     "Read the shared constants (descriptor indices, LOD biases, booleans, alpha "
                     "threshold) through a uniform buffer instead of device-address loads "
                     "(applies when shaders load)");
+REXCVAR_DEFINE_UINT32(gta4_dxt_decode_helpers, 2, "GTA IV/Graphics/Native Renderer",
+                      "Helper threads that decode large DXT textures together with the capturing "
+                      "thread, on GPUs without BC support (0 decodes on one thread)")
+    .range(0, 6)
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_BOOL(gta4_native_gpu_detile, true, "GTA IV/Graphics/Native Renderer",
                     "Capture textures as raw guest bytes and untile/byte-swap them on the GPU "
                     "(compute) instead of on the capturing title thread");
@@ -665,6 +687,99 @@ void LogFrameTimeline(uint32_t frame) {
     batched = 0;
   }
 }
+
+// GPU fence waits of the calling thread, for the on-screen display.
+thread_local uint64_t t_hud_gpu_wait_ns = 0;
+
+#if REX_PLATFORM_ANDROID
+uint64_t HudThreadCpuNow() {
+  timespec now{};
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+  return uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
+}
+
+// Wall and processor time of the calling thread inside some part of a frame.
+struct HudSpanTotal {
+  uint64_t wall = 0, cpu = 0;
+  uint64_t blocked() const { return wall > cpu ? wall - cpu : 0; }
+};
+thread_local HudSpanTotal t_hud_present, t_hud_callback, t_hud_submit;
+struct HudSpan {
+  explicit HudSpan(HudSpanTotal& into)
+      : total(into), wall(FrameTimelineNow()), cpu(HudThreadCpuNow()) {}
+  ~HudSpan() {
+    total.wall += FrameTimelineNow() - wall;
+    total.cpu += HudThreadCpuNow() - cpu;
+  }
+  HudSpanTotal& total;
+  uint64_t wall, cpu;
+};
+
+// Two timestamps around each frame's main command buffer: how long the GPU
+// itself needs for a frame. Recorder thread only.
+struct HudGpuTimer {
+  static constexpr uint32_t kSlots = NativeFrameContextRing::kSlotCount;
+  VkDevice device = VK_NULL_HANDLE;
+  VkQueryPool pool = VK_NULL_HANDLE;
+  bool checked = false;
+  bool written[kSlots] = {};
+  double period_ns = 0.0;
+  uint64_t mask = 0;
+  uint64_t total_ns = 0;
+  uint32_t samples = 0;
+
+  void Begin(const ui::vulkan::VulkanDevice* vulkan_device, VkCommandBuffer command_buffer,
+             uint32_t slot) {
+    if (slot >= kSlots) return;
+    const auto& dfn = vulkan_device->functions();
+    if (!checked || device != vulkan_device->device()) {
+      *this = HudGpuTimer{};
+      checked = true;
+      device = vulkan_device->device();
+      const auto& ifn = vulkan_device->vulkan_instance()->functions();
+      VkPhysicalDeviceProperties properties{};
+      ifn.vkGetPhysicalDeviceProperties(vulkan_device->physical_device(), &properties);
+      uint32_t families = 0;
+      ifn.vkGetPhysicalDeviceQueueFamilyProperties(vulkan_device->physical_device(), &families,
+                                                   nullptr);
+      std::vector<VkQueueFamilyProperties> queues(families);
+      ifn.vkGetPhysicalDeviceQueueFamilyProperties(vulkan_device->physical_device(), &families,
+                                                   queues.data());
+      const uint32_t family = vulkan_device->queue_family_native_offscreen();
+      const uint32_t bits = family < families ? queues[family].timestampValidBits : 0;
+      if (!bits || properties.limits.timestampPeriod <= 0.0f) return;
+      period_ns = properties.limits.timestampPeriod;
+      mask = bits >= 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
+      VkQueryPoolCreateInfo info{};
+      info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+      info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+      info.queryCount = kSlots * 2;
+      if (dfn.vkCreateQueryPool(device, &info, nullptr, &pool) != VK_SUCCESS) pool = VK_NULL_HANDLE;
+    }
+    if (!pool) return;
+    // The slot's previous submission has completed by the time it is reused.
+    uint64_t stamps[2] = {};
+    if (written[slot] &&
+        dfn.vkGetQueryPoolResults(device, pool, slot * 2, 2, sizeof(stamps), stamps,
+                                  sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+      total_ns += uint64_t(double((stamps[1] - stamps[0]) & mask) * period_ns);
+      ++samples;
+    }
+    written[slot] = false;
+    dfn.vkCmdResetQueryPool(command_buffer, pool, slot * 2, 2);
+    dfn.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool, slot * 2);
+  }
+
+  void End(const ui::vulkan::VulkanDevice* vulkan_device, VkCommandBuffer command_buffer,
+           uint32_t slot) {
+    if (!pool || slot >= kSlots) return;
+    vulkan_device->functions().vkCmdWriteTimestamp(
+        command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, slot * 2 + 1);
+    written[slot] = true;
+  }
+};
+HudGpuTimer g_hud_gpu_timer;
+#endif
 
 // Draws whose constants came from the worker ring, and those that did not.
 std::atomic<uint64_t> g_worker_ring_draws{0}, g_worker_ring_fallbacks{0};
@@ -5488,6 +5603,41 @@ namespace {
 // Set while a capture repeats itself on the CPU path after its GPU-detile
 // attempt could not describe a subresource.
 thread_local bool t_force_cpu_texture_detile = false;
+
+// Below this many blocks (256x256 texels), waking helpers costs more than it saves.
+constexpr uint32_t kParallelDxtMinimumBlocks = 4096;
+constexpr uint32_t kDxtRowsPerChunk = 4;
+
+NativeRowWorkers& DxtDecodeWorkers() {
+  static NativeRowWorkers workers(REXCVAR_GET(gta4_dxt_decode_helpers));
+  return workers;
+}
+
+#if REX_PLATFORM_ANDROID
+// What DXT decoding costs, written every ten seconds in which any happened.
+void ReportDxtDecode(uint64_t elapsed_ns, uint64_t texels) {
+  static std::mutex mutex;
+  static uint64_t window_start = 0, total_ns = 0, largest_ns = 0, total_texels = 0;
+  static uint32_t images = 0;
+  std::lock_guard lock(mutex);
+  const uint64_t now = FrameTimelineNow();
+  if (!window_start) window_start = now;
+  total_ns += elapsed_ns;
+  largest_ns = std::max(largest_ns, elapsed_ns);
+  total_texels += texels;
+  ++images;
+  if (now - window_start >= 10000000000ull) {
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "dxt-decode: %u images, %.1f megapixels in %.1f ms (longest %.1f ms) "
+                        "over %.0f s",
+                        images, double(total_texels) / 1e6, double(total_ns) / 1e6,
+                        double(largest_ns) / 1e6, double(now - window_start) / 1e9);
+    window_start = now;
+    total_ns = largest_ns = total_texels = 0;
+    images = 0;
+  }
+}
+#endif
 }  // namespace
 
 std::shared_ptr<const Gta4NativeGraphicsSystem::NativeTextureResource>
@@ -5994,87 +6144,110 @@ Gta4NativeGraphicsSystem::CaptureTextureResourceUncached(
       } else {
       payload.resize(payload_offset + static_cast<size_t>(subresource_payload_size), uint8_t{});
       uint8_t* destination = payload.data() + payload_offset;
-      for (uint32_t block_z = 0; block_z < mip_depth; ++block_z) {
-        for (uint32_t block_y = 0; block_y < copy_block_height; ++block_y) {
-          for (uint32_t block_x = 0; block_x < copy_block_width; ++block_x) {
-            const uint32_t source_x = packed_offset_x + block_x;
-            const uint32_t source_y = packed_offset_y + block_y;
-            int32_t source_offset;
-            if (info.is_tiled) {
-              source_offset = is_3d ? texture_util::GetTiledOffset3D(
-                                          int32_t(source_x), int32_t(source_y), int32_t(block_z),
-                                          guest_extent.block_pitch_h, guest_extent.block_pitch_v,
-                                          guest_bytes_per_block_log2)
-                                    : texture_util::GetTiledOffset2D(
-                                          int32_t(source_x), int32_t(source_y),
-                                          guest_extent.block_pitch_h, guest_bytes_per_block_log2);
-            } else {
-              source_offset = int32_t(
-                  ((block_z * guest_extent.block_pitch_v + source_y) * guest_extent.block_pitch_h +
-                   source_x) *
-                  guest_bytes_per_block);
-            }
-            if (source_offset < 0) {
-              return reject("source-offset");
-            }
-            const uint8_t* source_block = layer_source + uint32_t(source_offset);
-            const size_t host_slice_offset = size_t(block_z) * host_extent.block_height *
-                                             host_extent.block_pitch_h * host_bytes_per_block;
-            if (convert_block_to_pixels) {
-              const size_t destination_offset =
-                  host_slice_offset +
-                  size_t(block_y * guest_format_info->block_height) * host_extent.block_pitch_h *
-                      host_bytes_per_block +
-                  size_t(block_x * guest_format_info->block_width) * host_bytes_per_block;
-              const size_t destination_pitch =
-                  size_t(host_extent.block_pitch_h) * host_bytes_per_block;
-              if (decode_dxt) {
-                void* const texels = destination + destination_offset;
-                if (decode_dxt1_16bit) {
-                  texture_conversion::ConvertTexelDXT1ToA1R5G5B5(info.endianness, texels,
-                                                                 source_block, destination_pitch);
-                } else if (base_format == xenos::TextureFormat::k_DXT1) {
-                  texture_conversion::ConvertTexelDXT1ToR8G8B8A8(info.endianness, texels,
-                                                                 source_block, destination_pitch);
-                } else if (base_format == xenos::TextureFormat::k_DXT2_3) {
-                  texture_conversion::ConvertTexelDXT2_3ToR8G8B8A8(
-                      info.endianness, texels, source_block, destination_pitch);
-                } else if (base_format == xenos::TextureFormat::k_DXT4_5) {
-                  texture_conversion::ConvertTexelDXT4_5ToR8G8B8A8(
-                      info.endianness, texels, source_block, destination_pitch);
-                } else {
-                  texture_conversion::ConvertTexelDXT3AToR8G8B8A8(info.endianness, texels,
-                                                                  source_block, destination_pitch);
-                }
-              } else if (base_format == xenos::TextureFormat::k_CTX1) {
-                texture_conversion::ConvertTexelCTX1ToR8G8(info.endianness,
-                                                           destination + destination_offset,
-                                                           source_block, destination_pitch);
-              } else if (base_format == xenos::TextureFormat::k_DXN) {
-                texture_conversion::ConvertTexelDXNToR8G8(info.endianness,
-                                                          destination + destination_offset,
-                                                          source_block, destination_pitch);
+      // Each row of blocks writes its own pixels, so rows can run in parallel.
+      std::atomic<bool> bad_source_offset{false};
+      const auto convert_row = [&](uint32_t row) {
+        const uint32_t block_z = row / copy_block_height;
+        const uint32_t block_y = row % copy_block_height;
+        for (uint32_t block_x = 0; block_x < copy_block_width; ++block_x) {
+          const uint32_t source_x = packed_offset_x + block_x;
+          const uint32_t source_y = packed_offset_y + block_y;
+          int32_t source_offset;
+          if (info.is_tiled) {
+            source_offset = is_3d ? texture_util::GetTiledOffset3D(
+                                        int32_t(source_x), int32_t(source_y), int32_t(block_z),
+                                        guest_extent.block_pitch_h, guest_extent.block_pitch_v,
+                                        guest_bytes_per_block_log2)
+                                  : texture_util::GetTiledOffset2D(
+                                        int32_t(source_x), int32_t(source_y),
+                                        guest_extent.block_pitch_h, guest_bytes_per_block_log2);
+          } else {
+            source_offset = int32_t(
+                ((block_z * guest_extent.block_pitch_v + source_y) * guest_extent.block_pitch_h +
+                 source_x) *
+                guest_bytes_per_block);
+          }
+          if (source_offset < 0) {
+            bad_source_offset.store(true, std::memory_order_relaxed);
+            return;
+          }
+          const uint8_t* source_block = layer_source + uint32_t(source_offset);
+          const size_t host_slice_offset = size_t(block_z) * host_extent.block_height *
+                                           host_extent.block_pitch_h * host_bytes_per_block;
+          if (convert_block_to_pixels) {
+            const size_t destination_offset =
+                host_slice_offset +
+                size_t(block_y * guest_format_info->block_height) * host_extent.block_pitch_h *
+                    host_bytes_per_block +
+                size_t(block_x * guest_format_info->block_width) * host_bytes_per_block;
+            const size_t destination_pitch =
+                size_t(host_extent.block_pitch_h) * host_bytes_per_block;
+            if (decode_dxt) {
+              void* const texels = destination + destination_offset;
+              if (decode_dxt1_16bit) {
+                texture_conversion::ConvertTexelDXT1ToA1R5G5B5(info.endianness, texels,
+                                                               source_block, destination_pitch);
+              } else if (base_format == xenos::TextureFormat::k_DXT1) {
+                texture_conversion::ConvertTexelDXT1ToR8G8B8A8(info.endianness, texels,
+                                                               source_block, destination_pitch);
+              } else if (base_format == xenos::TextureFormat::k_DXT2_3) {
+                texture_conversion::ConvertTexelDXT2_3ToR8G8B8A8(
+                    info.endianness, texels, source_block, destination_pitch);
+              } else if (base_format == xenos::TextureFormat::k_DXT4_5) {
+                texture_conversion::ConvertTexelDXT4_5ToR8G8B8A8(
+                    info.endianness, texels, source_block, destination_pitch);
               } else {
-                texture_conversion::ConvertTexelDXT5AToR8(info.endianness,
-                                                          destination + destination_offset,
-                                                          source_block, destination_pitch);
+                texture_conversion::ConvertTexelDXT3AToR8G8B8A8(info.endianness, texels,
+                                                                source_block, destination_pitch);
               }
-            } else if (base_format == xenos::TextureFormat::k_DXT3A) {
-              const size_t destination_offset =
-                  host_slice_offset +
-                  size_t(block_y * host_extent.block_pitch_h + block_x) * host_bytes_per_block;
-              texture_conversion::ConvertTexelDXT3AToDXT3(info.endianness,
-                                                          destination + destination_offset,
-                                                          source_block, host_bytes_per_block);
+            } else if (base_format == xenos::TextureFormat::k_CTX1) {
+              texture_conversion::ConvertTexelCTX1ToR8G8(info.endianness,
+                                                         destination + destination_offset,
+                                                         source_block, destination_pitch);
+            } else if (base_format == xenos::TextureFormat::k_DXN) {
+              texture_conversion::ConvertTexelDXNToR8G8(info.endianness,
+                                                        destination + destination_offset,
+                                                        source_block, destination_pitch);
             } else {
-              const size_t destination_offset =
-                  host_slice_offset +
-                  size_t(block_y * host_extent.block_pitch_h + block_x) * host_bytes_per_block;
-              texture_conversion::CopySwapBlock(info.endianness, destination + destination_offset,
-                                                source_block, host_bytes_per_block);
+              texture_conversion::ConvertTexelDXT5AToR8(info.endianness,
+                                                        destination + destination_offset,
+                                                        source_block, destination_pitch);
             }
+          } else if (base_format == xenos::TextureFormat::k_DXT3A) {
+            const size_t destination_offset =
+                host_slice_offset +
+                size_t(block_y * host_extent.block_pitch_h + block_x) * host_bytes_per_block;
+            texture_conversion::ConvertTexelDXT3AToDXT3(info.endianness,
+                                                        destination + destination_offset,
+                                                        source_block, host_bytes_per_block);
+          } else {
+            const size_t destination_offset =
+                host_slice_offset +
+                size_t(block_y * host_extent.block_pitch_h + block_x) * host_bytes_per_block;
+            texture_conversion::CopySwapBlock(info.endianness, destination + destination_offset,
+                                              source_block, host_bytes_per_block);
           }
         }
+      };
+      const uint32_t row_count = mip_depth * copy_block_height;
+      if (decode_dxt) {
+#if REX_PLATFORM_ANDROID
+        const uint64_t decode_begin_ns = FrameTimelineNow();
+#endif
+        if (uint64_t(row_count) * copy_block_width >= kParallelDxtMinimumBlocks) {
+          DxtDecodeWorkers().ForEachRow(row_count, kDxtRowsPerChunk, convert_row);
+        } else {
+          for (uint32_t row = 0; row < row_count; ++row) convert_row(row);
+        }
+#if REX_PLATFORM_ANDROID
+        ReportDxtDecode(FrameTimelineNow() - decode_begin_ns,
+                        uint64_t(row_count) * copy_block_width * 16);
+#endif
+      } else {
+        for (uint32_t row = 0; row < row_count; ++row) convert_row(row);
+      }
+      if (bad_source_offset.load(std::memory_order_relaxed)) {
+        return reject("source-offset");
       }
       }  // cpu_convert
 
@@ -7307,6 +7480,20 @@ void Gta4NativeGraphicsSystem::FinishPresent(NativeCommand& command,
   SignalGuestFrameComplete(present.device, present.submitted_frame);
   ClearNativeFrameCommands();
   UpdateDynamicDrawDistance();
+#if REX_PLATFORM_ANDROID
+  static uint64_t hud_start = 0;
+  static uint32_t hud_frames = 0;
+  const uint64_t hud_now = rex::chrono::Clock::QueryHostTickCount();
+  const uint64_t hud_frequency = rex::chrono::Clock::QueryHostTickFrequency();
+  if (!hud_start) hud_start = hud_now;
+  else ++hud_frames;
+  if (hud_frequency && hud_now - hud_start >= hud_frequency) {
+    const double fps = double(hud_frames) * double(hud_frequency) / double(hud_now - hud_start);
+    rex::cvar::SetFlagByName("gta4_hud_fps_x10", std::to_string(uint32_t(fps * 10.0 + 0.5)));
+    hud_start = hud_now;
+    hud_frames = 0;
+  }
+#endif
 }
 
 void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
@@ -7316,10 +7503,6 @@ void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
   // between 1.0 and the minimum every ~30 s: it now drops only while two
   // windows in a row miss the 30 Hz target clearly, in small spaced steps,
   // and climbs back once the last three seconds average near the target.
-  if (rex::cvar::GetFlagByName("gta4_dynamic_draw_distance") != "true") {
-    dynamic_draw_distance_factor_ = 1.0;
-    return;
-  }
   const uint64_t now = rex::chrono::Clock::QueryHostTickCount();
   const uint64_t frequency = rex::chrono::Clock::QueryHostTickFrequency();
   const uint64_t last = dynamic_draw_distance_last_tick_;
@@ -7329,6 +7512,12 @@ void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
   if (interval_ms > 250.0) return;  // Loading screens, pauses.
   dynamic_draw_distance_interval_ms_ =
       dynamic_draw_distance_interval_ms_ * 0.9 + std::min(interval_ms, 100.0) * 0.1;
+  // The FPS guard shares this frame timing but has its own setting.
+  UpdateFpsGuard(dynamic_draw_distance_interval_ms_, now, frequency);
+  if (rex::cvar::GetFlagByName("gta4_dynamic_draw_distance") != "true") {
+    dynamic_draw_distance_factor_ = 1.0;
+    return;
+  }
   double minimum = 0.7;
   try {
     minimum = std::clamp(std::stod(rex::cvar::GetFlagByName("gta4_dynamic_draw_distance_min")), 0.25, 1.0);
@@ -7356,7 +7545,6 @@ void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
     }
   }
   factor = std::clamp(factor, minimum, 1.0);
-  UpdateFpsGuard(dynamic_draw_distance_interval_ms_, now, frequency);
   if (std::abs(factor - dynamic_draw_distance_published_) >= 0.0099) {
     rex::cvar::SetFlagByName("gta4_draw_distance_dynamic_factor", fmt::format("{:.3f}", factor));
     dynamic_draw_distance_published_ = factor;
@@ -7458,9 +7646,50 @@ void Gta4NativeGraphicsSystem::FrameRecorderMain() {
     const uint32_t timeline_frame = job->present.submitted_frame;
     recording_ring_serial_ = job->ring_serial;
     MarkFrameTimeline(timeline_frame, kTimelineRecorderStart);
+#if REX_PLATFORM_ANDROID
+    const uint64_t hud_wall_begin = FrameTimelineNow();
+    const uint64_t hud_cpu_begin = HudThreadCpuNow();
+    const uint64_t hud_wait_before = t_hud_gpu_wait_ns;
+    t_hud_present = t_hud_callback = t_hud_submit = {};
+#endif
     RunReleaseEffects(recording_release_effects_);
     BeginModernShaderFrame();
     FinishPresent(*job->present_command, job->present);
+#if REX_PLATFORM_ANDROID
+    {
+      // Only this thread runs the loop, so plain statics are enough.
+      static uint64_t window_start = 0, wall = 0, cpu = 0, wait = 0, screen = 0, send = 0;
+      static uint32_t frames = 0;
+      const uint64_t end = FrameTimelineNow();
+      if (!window_start) window_start = hud_wall_begin;
+      wall += end - hud_wall_begin;
+      cpu += HudThreadCpuNow() - hud_cpu_begin;
+      wait += t_hud_gpu_wait_ns - hud_wait_before;
+      // Blocked time in the presenter, outside the frame's own recording.
+      const uint64_t present_blocked = t_hud_present.blocked();
+      const uint64_t callback_blocked = t_hud_callback.blocked();
+      screen += present_blocked > callback_blocked ? present_blocked - callback_blocked : 0;
+      send += t_hud_submit.blocked();
+      ++frames;
+      if (end - window_start >= 1000000000ull) {
+        const auto publish = [](const char* name, uint64_t total_ns, uint32_t count) {
+          rex::cvar::SetFlagByName(name, std::to_string(total_ns / count / 100000));
+        };
+        publish("gta4_hud_draw_total_x10", wall, frames);
+        publish("gta4_hud_draw_cpu_x10", cpu, frames);
+        publish("gta4_hud_gpu_wait_x10", wait, frames);
+        publish("gta4_hud_screen_wait_x10", screen, frames);
+        publish("gta4_hud_submit_wait_x10", send, frames);
+        publish("gta4_hud_gpu_busy_x10", g_hud_gpu_timer.total_ns,
+                std::max<uint32_t>(1, g_hud_gpu_timer.samples));
+        g_hud_gpu_timer.total_ns = 0;
+        g_hud_gpu_timer.samples = 0;
+        window_start = end;
+        wall = cpu = wait = screen = send = 0;
+        frames = 0;
+      }
+    }
+#endif
     MarkFrameTimeline(timeline_frame, kTimelinePublishEnd);
     LogFrameTimeline(timeline_frame);
     job.reset();
@@ -9911,7 +10140,9 @@ bool Gta4NativeGraphicsSystem::CompleteNativeFrameSlot(uint32_t slot, uint64_t s
 
   gpu_flight::Record("native.slot-wait-begin", slot, submission, active_texture_frame_);
   const uint64_t wait_begin = actual_wait_ticks ? rex::chrono::Clock::QueryHostTickCount() : 0;
+  const uint64_t hud_wait_begin = FrameTimelineNow();
   const bool completed = profile::CpuCall(profile::CpuOp::kFenceWait, [&] { return submission_tracker_->AwaitSubmissionCompletion(submission); });
+  t_hud_gpu_wait_ns += FrameTimelineNow() - hud_wait_begin;
   if (actual_wait_ticks) {
     *actual_wait_ticks += rex::chrono::Clock::QueryHostTickCount() - wait_begin;
   }
@@ -37331,6 +37562,9 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
         bool(present_source), present_source ? present_source->generation : 0);
   }
 
+#if REX_PLATFORM_ANDROID
+  const HudSpan hud_present_span(t_hud_present);
+#endif
   const bool refresh_result = presenter_->RefreshGuestOutput(
       width, height, display_width, display_height,
       [this, vulkan_device, width, height, submitted_frame, present_source, environmental_data,
@@ -37338,6 +37572,9 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
        present](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
         auto& vulkan_context =
             static_cast<ui::vulkan::VulkanPresenter::VulkanGuestOutputRefreshContext&>(context);
+#if REX_PLATFORM_ANDROID
+        const HudSpan hud_callback_span(t_hud_callback);
+#endif
         const auto& dfn = vulkan_device->functions();
         const VkDevice device = vulkan_device->device();
         const bool native_profiler_enabled =
@@ -37552,6 +37789,7 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
         }
         native_command_recording_started = true;
 #if REX_PLATFORM_ANDROID
+        g_hud_gpu_timer.Begin(vulkan_device, command_buffer_, active_frame_slot_);
         if (REXCVAR_GET(gta4_pipeline_stats) && !pipeline_stats_attempted_) {
           pipeline_stats_attempted_ = true;
           g_capture_pipeline_statistics.store(true, std::memory_order_relaxed);
@@ -37764,6 +38002,7 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
         }
 #if REX_PLATFORM_ANDROID
         gpu_counters_.EndFrame(command_buffer_, active_frame_slot_);
+        g_hud_gpu_timer.End(vulkan_device, command_buffer_, active_frame_slot_);
 #endif
         const VkResult end_result = profile::CpuCall(profile::CpuOp::kDriverEnd, [&] { return dfn.vkEndCommandBuffer(command_buffer_); });
         gpu_flight::Record("native.command-buffer-end", NativeVulkanHandleIdentity(command_buffer_),
@@ -37856,8 +38095,13 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
           gpu_flight::Record("native.queue-submit-begin", NativeVulkanHandleIdentity(command_buffer_),
                              submission, submitted_frame, active_frame_slot_,
                              NativeVulkanHandleIdentity(fence_acquisition.fence()));
-          submit_result =
-              profile::CpuCall(profile::CpuOp::kDriverSubmit, [&] { return dfn.vkQueueSubmit(queue.queue(), 1, &submit_info, fence_acquisition.fence()); });
+          {
+#if REX_PLATFORM_ANDROID
+            const HudSpan hud_submit_span(t_hud_submit);
+#endif
+            submit_result =
+                profile::CpuCall(profile::CpuOp::kDriverSubmit, [&] { return dfn.vkQueueSubmit(queue.queue(), 1, &submit_info, fence_acquisition.fence()); });
+          }
           if (submit_result == VK_SUCCESS) {
             MarkFrameTimeline(submitted_frame, kTimelineQueueSubmit);
             vulkan_context.MarkImageAccessSubmitted();

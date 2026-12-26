@@ -1,0 +1,102 @@
+name: Build Android APK
+
+# Builds the APK on GitHub's machines, so no PC is needed. The scripts are
+# written for Git Bash on Windows, hence the Windows runner.
+on:
+  workflow_dispatch:
+  push:
+    branches: [phone-fixes]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: windows-latest
+    timeout-minutes: 355
+    env:
+      # env.sh otherwise asks adb for a connected phone; there is none here.
+      SERIAL: none
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Symlinks stay plain files; build_native.sh copies their targets in.
+      - name: Git settings
+        run: |
+          git config --global core.longpaths true
+          git config --global core.symlinks false
+          git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Android only installs an update signed with the same key. Keep the debug
+      # key between runs (GitHub drops a cache unused for 7 days).
+      - name: Keep the signing key
+        id: signing-key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      # A new key would make an APK that cannot update the installed app, and
+      # uninstalling deletes the game files. Stop before the long build.
+      - name: Refuse to change the signing key
+        if: github.ref == 'refs/heads/phone-fixes' && steps.signing-key.outputs.cache-hit != 'true'
+        run: |
+          echo "::error::The saved signing key is gone, so this APK could not update the installed app."
+          exit 1
+
+      - name: Create the signing key if there is none
+        run: |
+          key="$HOME/.android/debug.keystore"
+          if [ ! -f "$key" ]; then
+            mkdir -p "$HOME/.android"
+            "$(cygpath -u "$JAVA_HOME")/bin/keytool" -genkeypair -keystore "$(cygpath -m "$key")" \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Install the NDK and SDK platform
+        run: |
+          sdk="$(cygpath -u "$ANDROID_HOME")"
+          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager.bat" \
+            "ndk;29.0.14206865" "platforms;android-35" > /dev/null || true
+          test -d "$sdk/ndk/29.0.14206865"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$sdk/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$(cygpath -u "$JAVA_HOME")" >> "$GITHUB_ENV"
+
+      - name: Fetch dependencies
+        run: python tools/setup_repo.py
+
+      - name: Build the driver proxy
+        run: bash os/android/scripts/build_driver_proxy.sh
+
+      - name: Build the game
+        run: STRIP=1 bash os/android/scripts/build_native.sh 4
+
+      - name: Package the APK
+        run: bash os/android/scripts/build_apk.sh
+
+      # Other branches have no access to that key: their builds only check that
+      # the code compiles, and must not be installed.
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/phone-fixes'
+        with:
+          name: LibertyRecomp-android
+          path: os/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

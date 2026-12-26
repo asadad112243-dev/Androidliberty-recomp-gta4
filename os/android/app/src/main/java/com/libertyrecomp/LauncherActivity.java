@@ -268,6 +268,74 @@ public class LauncherActivity extends Activity {
         perfParams.topMargin = dp(10);
         left.addView(perfTest, perfParams);
 
+        android.content.SharedPreferences perf = perfTestPreferences();
+        android.widget.CheckBox heating = styledCheck("Heating safety",
+                "When the phone gets hot, draws less far to cool it down.",
+                perf.getBoolean(PERF_THERMAL_GUARD, !LibertyActivity.isAdrenoGpu()));
+        heating.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_THERMAL_GUARD, on).apply());
+        left.addView(heating, matchWrap(dp(10)));
+        android.widget.CheckBox boost = styledCheck("Full processor speed",
+                "Asks the phone to raise processor speed while the game is slow. "
+                        + "Uses more battery and can run warmer.",
+                perf.getBoolean(PERF_SPEED_BOOST, !LibertyActivity.isAdrenoGpu()));
+        boost.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_SPEED_BOOST, on).apply());
+        left.addView(boost, matchWrap(dp(4)));
+        android.widget.CheckBox noWait = styledCheck("Don't wait for screen (test)",
+                "Draws the next frame without waiting for the display. Compare FPS "
+                        + "with this off and on.",
+                perf.getBoolean(PERF_NO_SCREEN_WAIT, false));
+        noWait.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_NO_SCREEN_WAIT, on).apply());
+        left.addView(noWait, matchWrap(dp(4)));
+        android.widget.CheckBox oldDrawing = styledCheck("Old drawing method",
+                "Undoes the newest speed change. Turn on if the game stutters, "
+                        + "freezes or looks wrong since the last update.",
+                perf.getBoolean(PERF_OLD_DRAWING, false));
+        oldDrawing.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_OLD_DRAWING, on).apply());
+        left.addView(oldDrawing, matchWrap(dp(4)));
+        android.widget.CheckBox tiny = styledCheck("360p picture (test)",
+                "A blurrier picture. Shows whether the number of pixels limits the FPS.",
+                perf.getBoolean(PERF_TINY, false));
+        tiny.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_TINY, on).apply());
+        left.addView(tiny, matchWrap(dp(4)));
+        android.widget.CheckBox hud = styledCheck("Show FPS on screen",
+                "Frame rate, resolution, where each frame's time goes, temperature and "
+                        + "free RAM.",
+                perf.getBoolean(PERF_HUD, true));
+        hud.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_HUD, on).apply());
+        left.addView(hud, matchWrap(dp(4)));
+        android.widget.CheckBox maxFps = styledCheck("Max FPS mode",
+                "480p, no shadows or reflections, short view, less traffic. Expect visual "
+                        + "bugs; do not save the in-game Display menu while this is on.",
+                perf.getBoolean(PERF_MAX_FPS, false));
+        maxFps.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_MAX_FPS, on).apply());
+        left.addView(maxFps, matchWrap(dp(4)));
+        if (!LibertyActivity.isAdrenoGpu()) {
+            android.widget.CheckBox pinning = styledCheck("Fast-core pinning",
+                    "Holds the two busiest threads on the two fast cores. Try the game "
+                            + "with this off and on, and keep the faster one.",
+                    perf.getBoolean(PERF_PINNING, false));
+            pinning.setOnCheckedChangeListener((box, on) ->
+                    perf.edit().putBoolean(PERF_PINNING, on).apply());
+            left.addView(pinning, matchWrap(dp(4)));
+        }
+
+        Button saveReport = button("Save log to Downloads", false);
+        saveReport.setOnClickListener(v -> new Thread(() -> {
+            String name = DebugLog.saveReport(this, mDataRoot);
+            mMain.post(() -> toast(name != null ? "Saved to Downloads: " + name
+                    : "No debug log yet. Use Play (Debug Log) first."));
+        }, "SaveReport").start());
+        LinearLayout.LayoutParams reportParams = new LinearLayout.LayoutParams(dp(260), dp(44));
+        reportParams.topMargin = dp(10);
+        left.addView(saveReport, reportParams);
+
         TextView debugNote = text("The debug log is saved to Android/data/" + getPackageName()
                 + "/files/" + DebugLog.DIRECTORY + "/. Attach the newest one when you open an issue "
                 + "on GitHub.", 11, R.color.picker_muted);
@@ -1034,6 +1102,13 @@ public class LauncherActivity extends Activity {
     private static final String PERF_GPU_TURBO = "gpu_turbo";
     private static final String PERF_SUSTAINED = "sustained_performance";
     private static final String PERF_THERMAL_GUARD = "thermal_guard";
+    private static final String PERF_MAX_FPS = "max_fps";
+    private static final String PERF_PINNING = "pinning";
+    private static final String PERF_HUD = "hud";
+    private static final String PERF_SPEED_BOOST = "speed_boost";
+    private static final String PERF_NO_SCREEN_WAIT = "no_screen_wait";
+    private static final String PERF_OLD_DRAWING = "old_drawing";
+    private static final String PERF_TINY = "tiny_picture";
     private static final String PERF_SAFE_MODE = "safe_mode";
     private static final String PERF_WATER_REFLECTIONS = "water_reflection_interval";
     private static final String PERF_OTHER_REFLECTIONS = "other_reflection_interval";
@@ -1082,11 +1157,6 @@ public class LauncherActivity extends Activity {
                         + "(where supported). Cooler, but the peak speed may be lower.",
                 perf.getBoolean(PERF_SUSTAINED, false));
         panel.addView(sustained, matchWrap(dp(4)));
-        android.widget.CheckBox thermalGuard = styledCheck("Thermal guard",
-                "Lowers the draw distance before the device starts throttling and restores it "
-                        + "after it has cooled down.",
-                perf.getBoolean(PERF_THERMAL_GUARD, false));
-        panel.addView(thermalGuard, matchWrap(dp(4)));
         android.widget.CheckBox safeMode = styledCheck("Safe mode (for bug reports)",
                 "Turns off the port's speed shortcuts and gameplay tweaks. Slower. If a bug is "
                         + "gone in safe mode, mention it in your issue.",
@@ -1124,7 +1194,6 @@ public class LauncherActivity extends Activity {
                     .putBoolean(PERF_SHADOWS_OFF, shadows.isChecked())
                     .putBoolean(PERF_GPU_TURBO, turbo.isChecked())
                     .putBoolean(PERF_SUSTAINED, sustained.isChecked())
-                    .putBoolean(PERF_THERMAL_GUARD, thermalGuard.isChecked())
                     .putBoolean(PERF_SAFE_MODE, safeMode.isChecked())
                     .putInt(PERF_WATER_REFLECTIONS, checkedInterval(water, 1000))
                     .putInt(PERF_OTHER_REFLECTIONS, checkedInterval(other, 2000))
@@ -1221,8 +1290,24 @@ public class LauncherActivity extends Activity {
                         perf.getBoolean(PERF_HALF_DRAW_DISTANCE, false));
                 intent.putExtra(LibertyActivity.EXTRA_GPU_TURBO, perf.getBoolean(PERF_GPU_TURBO, false));
                 intent.putExtra(LibertyActivity.EXTRA_SUSTAINED, perf.getBoolean(PERF_SUSTAINED, false));
-                intent.putExtra(LibertyActivity.EXTRA_THERMAL_GUARD,
-                        perf.getBoolean(PERF_THERMAL_GUARD, false));
+                if (perf.contains(PERF_THERMAL_GUARD)) {
+                    intent.putExtra(LibertyActivity.EXTRA_THERMAL_GUARD,
+                            perf.getBoolean(PERF_THERMAL_GUARD, false));
+                }
+                intent.putExtra(LibertyActivity.EXTRA_HUD, perf.getBoolean(PERF_HUD, true));
+                intent.putExtra(LibertyActivity.EXTRA_NO_SCREEN_WAIT,
+                        perf.getBoolean(PERF_NO_SCREEN_WAIT, false));
+                intent.putExtra(LibertyActivity.EXTRA_OLD_DRAWING,
+                        perf.getBoolean(PERF_OLD_DRAWING, false));
+                intent.putExtra(LibertyActivity.EXTRA_TINY_PICTURE,
+                        perf.getBoolean(PERF_TINY, false));
+                intent.putExtra(LibertyActivity.EXTRA_SPEED_BOOST,
+                        perf.getBoolean(PERF_SPEED_BOOST, !LibertyActivity.isAdrenoGpu()));
+                intent.putExtra(LibertyActivity.EXTRA_MAX_FPS, perf.getBoolean(PERF_MAX_FPS, false));
+                if (!LibertyActivity.isAdrenoGpu()) {
+                    intent.putExtra(LibertyActivity.EXTRA_PINNING,
+                            perf.getBoolean(PERF_PINNING, false));
+                }
                 intent.putExtra(LibertyActivity.EXTRA_SAFE_MODE, perf.getBoolean(PERF_SAFE_MODE, false));
                 intent.putExtra(LibertyActivity.EXTRA_WATER_REFLECTION_INTERVAL,
                         perf.getInt(PERF_WATER_REFLECTIONS, 1));

@@ -25,6 +25,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -59,7 +60,7 @@ public class LibertyActivity extends SDLActivity {
     private static final String DEFAULT_ARGS_NON_ADRENO = "default_args_non_adreno.txt";
 
     /** True when the GPU is an Adreno (KGSL device present); same test as DriverBridge. */
-    private static boolean isAdrenoGpu() {
+    static boolean isAdrenoGpu() {
         return new File("/dev/kgsl-3d0").exists() || new File("/sys/class/kgsl").exists();
     }
 
@@ -92,6 +93,44 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_SUSTAINED = "perf_sustained";
     /** Launcher "Performance test settings": draw distance follows thermal headroom. */
     static final String EXTRA_THERMAL_GUARD = "perf_thermal_guard";
+    /** Launcher "Max FPS mode": the lightest picture, see {@link #MAX_FPS_ARGUMENTS}. */
+    static final String EXTRA_MAX_FPS = "perf_max_fps";
+    /** Launcher "Fast-core pinning" (non-Adreno only). */
+    static final String EXTRA_PINNING = "perf_pinning";
+    /** Launcher "Show FPS on screen", see {@link PerformanceHud}. */
+    static final String EXTRA_HUD = "perf_hud";
+    /** Launcher "Full processor speed": see android_perf_hint_boost. */
+    static final String EXTRA_SPEED_BOOST = "perf_speed_boost";
+    /** Launcher "Don't wait for screen": no vsync and no 30 FPS pacing. */
+    static final String EXTRA_NO_SCREEN_WAIT = "perf_no_screen_wait";
+    /** Launcher "Old drawing method": turns off record-ahead and parallel DXT decoding. */
+    static final String EXTRA_OLD_DRAWING = "perf_old_drawing";
+    private static final String[] OLD_DRAWING_ARGUMENTS = {
+            "--present_record_ahead=false", "--gta4_dxt_decode_helpers=0"};
+    /** Launcher "360p picture". */
+    static final String EXTRA_TINY_PICTURE = "perf_tiny_picture";
+    private static final String[] NO_SCREEN_WAIT_ARGUMENTS = {
+            "--gta4_present_mode=mailbox", "--gta4_frame_limit=0"};
+    private static final String[] TINY_PICTURE_ARGUMENTS = {"--gta4_output_height_cap=360"};
+    private static final String[] MAX_FPS_ARGUMENTS = {
+            "--gta4_output_height_cap=480",
+            "--gta4_native_upscaler=native",
+            "--gta4_native_anti_aliasing=off",
+            "--gta4_native_msaa=off",
+            "--gta4_texture_filtering=bilinear",
+            "--gta4_motion_blur=false",
+            "--gta4_draw_distance_scale=0.5",
+            "--gta4_dynamic_draw_distance=false",
+            "--gta4_traffic_density_scale=0.2",
+            "--gta4_parked_car_density_scale=0.2",
+            "--gta4_ped_density_scale=0.2",
+            "--gta4_scenario_ped_density_scale=0.2",
+            "--gta4_reflection_aa=off",
+            "--gta4_native_shadow_interval=0",
+            "--gta4_native_water_reflection_interval=0",
+            "--gta4_native_environment_reflection_interval=0",
+            "--gta4_fps_guard=0",
+    };
     /** Launcher "Performance test settings": the port's shortcuts off (gta4_hack_registry.h). */
     static final String EXTRA_SAFE_MODE = "perf_safe_mode";
     /** Launcher "Performance test settings": reflection intervals in frames. */
@@ -107,6 +146,12 @@ public class LibertyActivity extends SDLActivity {
         // A controller-driven game sends no touch events for minutes at a time.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyDisplayRefreshRate();
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_HUD, false)) {
+            addContentView(new PerformanceHud(this), new android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL));
+        }
         // Steady clocks the device can hold, instead of peaks followed by
         // throttling (only where the device supports it).
         Intent intent = getIntent();
@@ -279,9 +324,13 @@ public class LibertyActivity extends SDLActivity {
         arguments.add("--android_gpu_turbo=" + intent.getBooleanExtra(EXTRA_GPU_TURBO, false));
         // Only adds: safe mode can also come from args.txt (scripts/regress.sh --safe).
         if (intent.getBooleanExtra(EXTRA_SAFE_MODE, false)) arguments.add("--gta4_safe_mode=true");
-        arguments.removeIf(a -> a.startsWith("--android_thermal_guard"));
-        arguments.add("--android_thermal_guard="
-                + intent.getBooleanExtra(EXTRA_THERMAL_GUARD, false));
+        // Sent only once the player has saved the launcher's setting; until then
+        // args.txt decides (the non-Adreno profile turns the guard on).
+        if (intent.hasExtra(EXTRA_THERMAL_GUARD)) {
+            arguments.removeIf(a -> a.startsWith("--android_thermal_guard="));
+            arguments.add("--android_thermal_guard="
+                    + intent.getBooleanExtra(EXTRA_THERMAL_GUARD, false));
+        }
         if (intent.getBooleanExtra(EXTRA_HALF_DRAW_DISTANCE, false)) {
             // Fixed: the dynamic controller would lower it further.
             arguments.removeIf(a -> a.startsWith("--gta4_draw_distance_scale")
@@ -291,6 +340,45 @@ public class LibertyActivity extends SDLActivity {
         }
         arguments.add("--gta4_native_water_reflection_interval=" + water);
         arguments.add("--gta4_native_environment_reflection_interval=" + environment);
+        // The FPS guard sets both reflection intervals itself, which would undo
+        // the launcher's choice.
+        if (water != 1 || environment != 1) {
+            arguments.removeIf(a -> a.startsWith("--gta4_fps_guard="));
+            arguments.add("--gta4_fps_guard=0");
+        }
+        if (intent.hasExtra(EXTRA_PINNING)) {
+            arguments.removeIf(a -> a.startsWith("--gta4_thread_pinning="));
+            arguments.add("--gta4_thread_pinning="
+                    + (intent.getBooleanExtra(EXTRA_PINNING, false) ? 2 : 0));
+        }
+        if (intent.hasExtra(EXTRA_SPEED_BOOST)) {
+            arguments.removeIf(x -> x.startsWith("--android_perf_hint_boost="));
+            arguments.add("--android_perf_hint_boost="
+                    + intent.getBooleanExtra(EXTRA_SPEED_BOOST, false));
+        }
+        // Last, so it wins over args.txt and the choices above.
+        if (intent.getBooleanExtra(EXTRA_MAX_FPS, false)) {
+            override(arguments, MAX_FPS_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_NO_SCREEN_WAIT, false)) {
+            override(arguments, NO_SCREEN_WAIT_ARGUMENTS);
+        }
+        // After Max FPS mode, which asks for 480p.
+        if (intent.getBooleanExtra(EXTRA_TINY_PICTURE, false)) {
+            override(arguments, TINY_PICTURE_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_OLD_DRAWING, false)) {
+            override(arguments, OLD_DRAWING_ARGUMENTS);
+        }
+    }
+
+    /** Replaces any earlier value of each setting. */
+    private static void override(java.util.List<String> arguments, String[] settings) {
+        for (String setting : settings) {
+            String name = setting.substring(0, setting.indexOf('=') + 1);
+            arguments.removeIf(a -> a.startsWith(name));
+            arguments.add(setting);
+        }
     }
 
     private void prepareEnvironment() {
@@ -339,6 +427,16 @@ public class LibertyActivity extends SDLActivity {
         // "Play (Debug Log)" from the launcher: the runtime logs at info level
         // and the whole process log is recorded into files/debug_logs/.
         applyPerformanceTestArguments(arguments);
+        // The runtime's older MSAA setting defaults to 4x, and then 4x is what
+        // "--gta4_native_anti_aliasing=off" gives. Too heavy for these GPUs; a
+        // choice made in the game's Display menu still applies.
+        if (!isAdrenoGpu()) {
+            boolean msaaSet = false;
+            for (String argument : arguments) {
+                if (argument.startsWith("--gta4_native_msaa=")) msaaSet = true;
+            }
+            if (!msaaSet) arguments.add("--gta4_native_msaa=off");
+        }
         mDebugLog = getIntent() != null && getIntent().getBooleanExtra(EXTRA_DEBUG_LOG, false);
         if (mDebugLog) {
             arguments.removeIf(a -> a.startsWith("--diagnostics") || a.startsWith("--log_level"));
@@ -600,6 +698,14 @@ public class LibertyActivity extends SDLActivity {
     };
     private static final String CONFIG_RESET_MARKER = ".display_settings_0591";
 
+    /** Replaces a settings file in one step: a killed process leaves the old or the new one. */
+    private static void writeAtomically(File file, List<String> lines) throws IOException {
+        File temporary = new File(file.getPath() + ".tmp");
+        Files.write(temporary.toPath(), lines, StandardCharsets.UTF_8);
+        Files.move(temporary.toPath(), file.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
+
     private static void migrateConfig(File file) {
         if (!file.isFile()) return;
         try {
@@ -609,22 +715,22 @@ public class LibertyActivity extends SDLActivity {
                 changed |= lines.removeIf(line -> cleanLine(line).equals(removal));
             }
             File marker = new File(file.getParentFile(), CONFIG_RESET_MARKER);
-            if (!marker.exists()) {
+            boolean firstReset = !marker.exists();
+            if (firstReset) {
                 for (String key : CONFIG_ONE_TIME_RESETS) {
                     changed |= lines.removeIf(line -> {
                         String clean = cleanLine(line);
                         return clean.startsWith(key + " =") || clean.startsWith(key + "=");
                     });
                 }
-                try {
-                    marker.createNewFile();
-                } catch (IOException e) {
-                    Log.w(TAG, "cannot create " + marker, e);
-                }
             }
             if (changed) {
-                Files.write(file.toPath(), lines, StandardCharsets.UTF_8);
+                writeAtomically(file, lines);
                 Log.i(TAG, "removed old launch defaults from " + file);
+            }
+            // Only after the file is written, so an interrupted run resets again.
+            if (firstReset && !marker.createNewFile()) {
+                Log.w(TAG, "cannot create " + marker);
             }
         } catch (IOException e) {
             Log.w(TAG, "cannot update " + file, e);
@@ -650,7 +756,7 @@ public class LibertyActivity extends SDLActivity {
                 }
             }
             if (changed) {
-                Files.write(file.toPath(), lines, StandardCharsets.UTF_8);
+                writeAtomically(file, lines);
                 Log.i(TAG, "updated old defaults in " + file);
             }
         } catch (IOException e) {

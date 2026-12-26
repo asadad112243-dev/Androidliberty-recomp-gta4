@@ -12,6 +12,13 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+
 #include <rex/audio/audio_system.h>
 #include <rex/diagnostics/gta4_transition.h>
 #include <rex/kernel/xboxkrnl/private.h>
@@ -89,8 +96,31 @@ u32 XAudioUnregisterRenderDriverClient_entry(mapped_void driver_ptr) {
   return X_ERROR_SUCCESS;
 }
 
+#if defined(__ANDROID__)
+// The thread that hands over finished sound frames is part of the game's mixer.
+// Guest priorities are ignored by default, so it waits its turn behind the
+// render work and the output runs out of frames. Give it Android's audio
+// priority (-16), once per thread.
+static void RaiseSoundThreadPriority() {
+  static thread_local bool done = false;
+  if (done) return;
+  done = true;
+  char name[16] = {};
+  prctl(PR_GET_NAME, name);
+  const pid_t tid = gettid();
+  const int before = getpriority(PRIO_PROCESS, tid);
+  const int result = before <= -16 ? 0 : setpriority(PRIO_PROCESS, tid, -16);
+  __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                      "audio-priority sound-submit %s tid=%d nice-before=%d result=%d", name,
+                      int(tid), before, result);
+}
+#endif
+
 u32 XAudioSubmitRenderDriverFrame_entry(mapped_void driver_ptr, mapped_void samples_ptr) {
   assert_true((driver_ptr.guest_address() & 0xFFFF0000) == 0x41550000);
+#if defined(__ANDROID__)
+  RaiseSoundThreadPriority();
+#endif
 
   static uint32_t submit_krnl_count = 0;
   if (submit_krnl_count < 10) {

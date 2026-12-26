@@ -15,7 +15,7 @@ Helio G200 (2x Cortex-A76 at 2.2 GHz, 6x Cortex-A55 at 2.0 GHz), Mali-G57 MC2, u
 | Driver | `DriverBridge` already skips the Turnip bundle and uses the system Vulkan driver. |
 | `TU_DEBUG=sysmem` | Only set on Adreno (it is a Turnip flag). |
 | First-launch `args.txt` | Created from `assets/default_args_non_adreno.txt` (see below). |
-| Thread pinning | Cores are ranked by `cpu_capacity` first, then max frequency, so the two A76 cores are found even though their clock is close to the A55s. |
+| Thread pinning | Cores are ranked by `cpu_capacity` first, then max frequency, then the core design from `/proc/cpuinfo` (for phones that hide the first two from apps), so the two A76 cores are found even though their clock is close to the A55s. |
 | Thermal guard | Without Adreno's KGSL temperature, falls back to a `/sys/class/thermal` zone (GPU, then SoC/CPU) when the thermal HAL reports no headroom. |
 
 ## The 144 Hz panel
@@ -54,6 +54,36 @@ These are set on the phone, not by the app:
 
 `args.txt` is only created on the first launch. After updating the APK, delete `args.txt` in the
 app's data folder (or clear app data) to pick up this profile.
+
+## Launcher switches
+
+- **Heating safety**: the thermal guard. On by default on non-Adreno phones. Turning it off does
+  not disable the phone's own thermal throttling.
+- **Max FPS mode**: 480p, no sun shadows or reflections, half draw distance, traffic and
+  pedestrians at 0.2. Untested on hardware; expect visual bugs. Saving the in-game Display menu
+  while it is on keeps these values after you switch it off.
+
+- **Fast-core pinning** (off by default): `gta4_thread_pinning=2`. It confines every other thread
+  to the Cortex-A55 cores, so compare frame rates with it off and on.
+- **Show FPS on screen** (on by default): FPS, render size, temperature and free RAM; the GPU's
+  own time for a frame; the draw thread's time (working, and blocked on the screen, the GPU or
+  the submit); and the three busiest threads with their cores. Logged every 5 seconds.
+- **Don't wait for screen (test)**: mailbox presentation and no frame limit.
+- **360p picture (test)**: tells whether the pixel count limits the frame rate.
+
+## 4x MSAA was on although anti-aliasing was "off"
+
+The runtime keeps an older setting, `gta4_native_msaa`, whose default is `4x`. While the menu has
+not been saved, `gta4_native_anti_aliasing=off` together with that default resolves to 4x MSAA
+(`GTA4AAPolicy ... configured=msaa4x scene-samples=4` in the log). The launcher now sends
+`gta4_native_msaa=off` on non-Adreno GPUs. Measured on an Infinix Hot 60 Pro before the change:
+the GPU needed about 89 ms per frame at 1066x480 and 57 ms at 800x360.
+- **Full processor speed** (on by default on non-Adreno): `android_perf_hint_boost`. The
+  performance hint measures work per 33 ms tick, so at 10 FPS it still reads as on time and
+  may let the clocks drop. With this on, slow frames are reported at their real length.
+  Not yet measured on a device.
+- **Save log to Downloads**: the newest debug log plus settings in one file, without opening
+  `Android/data`.
 
 ## Requirement: Vulkan 1.2
 

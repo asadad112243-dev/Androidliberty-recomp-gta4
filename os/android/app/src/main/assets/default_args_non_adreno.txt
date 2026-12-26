@@ -10,6 +10,8 @@
 # Display menu on every launch: delete a line to hand that setting back to the menu.
 --gta4_output_height_cap=540
 --gta4_native_anti_aliasing=off
+# Needed as well: this older setting defaults to 4x and would turn 4x MSAA on.
+--gta4_native_msaa=off
 --gta4_motion_blur=false
 
 --gta4_dynamic_draw_distance=true
@@ -33,9 +35,14 @@
 --gta4_fps_guard=2
 --gta4_frame_limit=30
 
-# Keep the two busiest threads (render + recorder) on the two Cortex-A76 cores
-# and everything else on the A55s. Raise to 3 or lower to 0 if it hurts.
---gta4_thread_pinning=2
+# A longer audio queue rides out short frame hitches without crackling, at the
+# cost of sound lagging the picture by about a third of a second.
+--audio_maxqframes=64
+
+# 2 keeps the two busiest threads on the two Cortex-A76 cores and everything
+# else on the A55s. Off until measured on hardware; the launcher's "Fast-core
+# pinning" switch overrides this line.
+--gta4_thread_pinning=0
 # Lower the draw distance before the phone throttles, restore it when cool,
 # trading distant detail for steady clocks instead of sudden frame drops.
 --android_thermal_guard=true

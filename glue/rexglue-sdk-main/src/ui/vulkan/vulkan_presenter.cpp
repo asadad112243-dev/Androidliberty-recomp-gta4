@@ -37,6 +37,9 @@
 #include <rex/platform.h>
 #if REX_PLATFORM_MAC || REX_PLATFORM_GNU_LINUX || REX_PLATFORM_ANDROID
 #include <time.h>
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #endif
 #include <rex/ui/window.h>
 #include <rex/ui/vulkan/presenter.h>
@@ -3032,6 +3035,32 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   }
   paint_present_ticks = rex::chrono::Clock::QueryHostTickCount() - paint_present_begin;
   const uint64_t paint_timing_end=rex::chrono::Clock::QueryHostTickCount();
+#if REX_PLATFORM_ANDROID
+  {
+    // Where showing a frame spends its time, written every ten seconds.
+    static uint64_t window_start = 0, total = 0, acquire = 0, submit = 0, present = 0;
+    static uint32_t paints = 0;
+    const uint64_t now = rex::chrono::Clock::QueryHostTickCount();
+    const uint64_t frequency = rex::chrono::Clock::QueryHostTickFrequency();
+    if (!window_start) window_start = paint_timing_begin;
+    total += now - paint_timing_begin;
+    acquire += paint_acquire_ticks;
+    submit += paint_submit_ticks;
+    present += paint_present_ticks;
+    ++paints;
+    if (frequency && now - window_start >= 10 * frequency) {
+      const double ms = 1000.0 / double(frequency) / double(paints);
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                          "show-frame ms: total %.1f, get picture slot %.1f, send %.1f, "
+                          "show %.1f (%u frames)",
+                          double(total) * ms, double(acquire) * ms, double(submit) * ms,
+                          double(present) * ms, paints);
+      window_start = now;
+      total = acquire = submit = present = 0;
+      paints = 0;
+    }
+  }
+#endif
   PublishPaintTiming(paint_acquire_ticks, paint_submit_ticks, paint_present_ticks,
                      paint_timing_end-paint_timing_begin, paint_timing_begin, paint_timing_end,
                      current_paint_submission_index,

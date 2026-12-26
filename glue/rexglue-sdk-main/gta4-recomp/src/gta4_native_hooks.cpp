@@ -88,6 +88,10 @@ REXCVAR_DEFINE_BOOL(
     "Diagnostic-only removal of the authored filler-light flag from apartment bulb x890")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
+// Render size for the Android on-screen display: width << 48 | height << 32 |
+// output width << 16 | output height.
+std::atomic<uint64_t> g_liberty_render_extent{0};
+
 namespace {
 
 using namespace rex::graphics::gta4_native;
@@ -2907,6 +2911,14 @@ NativeResolutionOverride GetNativeResolutionOverride(uint32_t requested_width,
           fsr1_requested, REXCVAR_GET(gta4_fsr1_quality), ssaa_active, hdr_requested, perceptual_before_hdr);
   result.width = upscaling.width; result.height = upscaling.height;
   result.fsr1_active = fsr1_requested&&upscaling.active();
+  // Debug logs show what is really being drawn (once per change).
+  const uint64_t extent = uint64_t(result.width) << 48 | uint64_t(result.height) << 32 |
+                          uint64_t(result.display_width) << 16 | result.display_height;
+  if (g_liberty_render_extent.exchange(extent, std::memory_order_relaxed) != extent) {
+    REXLOG_WARN("render-size: game {}x{}, output {}x{}, height cap {}", result.width,
+                result.height, result.display_width, result.display_height,
+                REXCVAR_GET(gta4_output_height_cap));
+  }
   const auto selected_upscaler = REXCVAR_GET(gta4_native_upscaler);
   if (selected_upscaler == "fsr3" || selected_upscaler == "dlss") {
     TemporalUpscalerResult temporal;
@@ -5344,14 +5356,14 @@ std::string ShadowTargetFetch(uint8_t* base, uint32_t texture) {
 
 bool ShadowTraceActive(uint8_t* base) {
   const uint32_t frames = REXCVAR_GET(gta4_trace_shadow_targets);
+  if (!frames) {
+    g_shadow_trace_value = 0;
+    return false;
+  }
   static std::atomic<uint32_t> heartbeat{0};
   if ((heartbeat.fetch_add(1, std::memory_order_relaxed) & 0x3FFF) == 0) {
     SHADOW_TRACE("shadow-trace: heartbeat value={} frame={}", frames,
                  GetNativeLightSubmittedFrame(base));
-  }
-  if (!frames) {
-    g_shadow_trace_value = 0;
-    return false;
   }
   const uint32_t frame = GetNativeLightSubmittedFrame(base);
   if (g_shadow_trace_value != frames) {
