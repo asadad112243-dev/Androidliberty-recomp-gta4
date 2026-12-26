@@ -4,6 +4,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <type_traits>
@@ -48,7 +49,8 @@ class NativeRowWorkers {
     }
     {
       std::lock_guard lock(mutex_);
-      context_ = &function;
+      // The callable may be const; the cast back below restores its type.
+      context_ = const_cast<void*>(static_cast<const void*>(std::addressof(function)));
       function_ = [](void* context, uint32_t row) {
         (*static_cast<std::remove_reference_t<Function>*>(context))(row);
       };
