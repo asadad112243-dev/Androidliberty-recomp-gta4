@@ -801,6 +801,7 @@ std::atomic<uint64_t> g_water_reflection_draws_culled{0};
 std::atomic<uint64_t> g_shadow_draws_culled{0};
 
 std::atomic<uint64_t> g_lazy_resolves_skipped{0};
+std::atomic<uint64_t> g_shadow_commands_skipped{0};
 // Surface materializations by trigger (draw, clear, resolve clear, other) and
 // the ones skipped because a full clear replaces the content anyway.
 std::array<std::atomic<uint64_t>, 4> g_materializations{};
@@ -7244,7 +7245,7 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
               __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                                   "skips/frame: invisible-draws=%.1f repeated-clears=%.1f "
                                   "water-reflection=%.2f water-culled=%.1f shadow-culled=%.1f "
-                                  "lazy-resolves=%.1f "
+                                  "lazy-resolves=%.1f shadow-reused=%.1f "
                                   "kept-state=%.1f "
                                   "resolve-swaps=%.1f/%.1f present-from-surface=%.2f "
                                   "materialize draw/clear/rclear/other=%.1f/%.1f/%.1f/%.1f skipped=%.1f "
@@ -7256,6 +7257,7 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
                                   g_shadow_draws_culled.exchange(0) / 120.0,
 
                                   g_lazy_resolves_skipped.exchange(0) / 120.0,
+                                  g_shadow_commands_skipped.exchange(0) / 120.0,
                                   g_draw_state_kept.exchange(0) / 120.0,
                                   g_resolve_swaps_fast.exchange(0) / 120.0,
                                   g_resolve_swaps_planned.exchange(0) / 120.0,
@@ -31437,6 +31439,48 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     return command.snapshot_render_targets[0].width == 0 && depth.handle &&
            depth.width >= 512 && depth.width == depth.height;
   };
+  // A frame that reuses the sun shadow map must leave the whole capture alone:
+  // the draws, the clear and the resolve. Otherwise the resolve would publish a
+  // map that was cleared or only partly drawn.
+  std::vector<uint32_t> skipped_shadow_maps;  // Guest depth surface handles.
+  if (skip_shadows) {
+    for (const NativeCommand& scan : current_frame_) {
+      if ((scan.type == CommandType::kDrawPrimitive ||
+           scan.type == CommandType::kDrawPrimitiveUp ||
+           scan.type == CommandType::kDrawIndexedPrimitive) &&
+          shadow_map_draw(scan) && !reflection_for_command(scan) &&
+          std::find(skipped_shadow_maps.begin(), skipped_shadow_maps.end(),
+                    scan.snapshot_depth_stencil.handle) == skipped_shadow_maps.end()) {
+        skipped_shadow_maps.push_back(scan.snapshot_depth_stencil.handle);
+      }
+    }
+  }
+  const auto in_skipped_shadow_map = [&](const NativeCommand& command) {
+    const auto skipped = [&](uint32_t handle) {
+      return std::find(skipped_shadow_maps.begin(), skipped_shadow_maps.end(), handle) !=
+             skipped_shadow_maps.end();
+    };
+    switch (command.type) {
+      case CommandType::kDrawPrimitive:
+      case CommandType::kDrawPrimitiveUp:
+      case CommandType::kDrawIndexedPrimitive:
+        return shadow_map_draw(command) && skipped(command.snapshot_depth_stencil.handle);
+      case CommandType::kClear: {
+        ClearCommand clear{};
+        if (command.bytes.size() < sizeof(clear)) return false;
+        std::memcpy(&clear, command.bytes.data(), sizeof(clear));
+        return (clear.flags & 0xFu) == 0 && skipped(command.snapshot_depth_stencil.handle);
+      }
+      case CommandType::kResolve: {
+        ResolveCommand resolve{};
+        if (command.bytes.size() < sizeof(resolve)) return false;
+        std::memcpy(&resolve, command.bytes.data(), sizeof(resolve));
+        return (resolve.flags & 7u) == 4u && skipped(resolve.source.handle);
+      }
+      default:
+        return false;
+    }
+  };
   const bool lazy_resolves = REXCVAR_GET(gta4_native_lazy_resolves) && !diagnostic_frame &&
                              !fire_frame_ && !force_content_probe;
   {
@@ -31540,12 +31584,17 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
           g_water_reflection_draws_culled.fetch_add(1, std::memory_order_relaxed);
           continue;
         }
-        if (range == performance::GpuRange::kRetailWarpShadow &&
+        if ((range == performance::GpuRange::kRetailWarpShadow ||
+             (shadow_map_draw(queued_command) && !reflection_for_command(queued_command))) &&
             draw.index_count < shadow_min_indices) {
           g_shadow_draws_culled.fetch_add(1, std::memory_order_relaxed);
           continue;
         }
       }
+    }
+    if (skip_shadows && in_skipped_shadow_map(queued_command)) {
+      g_shadow_commands_skipped.fetch_add(1, std::memory_order_relaxed);
+      continue;
     }
     // Draws, clears and resolves of the water reflection capture: the reflection
     // texture keeps the previous capture on skipped frames.

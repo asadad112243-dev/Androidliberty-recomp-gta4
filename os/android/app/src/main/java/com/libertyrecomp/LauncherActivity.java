@@ -296,6 +296,13 @@ public class LauncherActivity extends Activity {
         oldDrawing.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_OLD_DRAWING, on).apply());
         left.addView(oldDrawing, matchWrap(dp(4)));
+        android.widget.CheckBox lazyCopies = styledCheck("Skip unused copies (test)",
+                "Skips picture copies the game has not used lately. A reflection or effect "
+                        + "may show one old frame when it comes back.",
+                perf.getBoolean(PERF_LAZY_RESOLVES, false));
+        lazyCopies.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_LAZY_RESOLVES, on).apply());
+        left.addView(lazyCopies, matchWrap(dp(4)));
         android.widget.CheckBox tiny = styledCheck("360p picture (test)",
                 "A blurrier picture. Shows whether the number of pixels limits the FPS.",
                 perf.getBoolean(PERF_TINY, false));
@@ -1108,6 +1115,8 @@ public class LauncherActivity extends Activity {
     private static final String PERF_SPEED_BOOST = "speed_boost";
     private static final String PERF_NO_SCREEN_WAIT = "no_screen_wait";
     private static final String PERF_OLD_DRAWING = "old_drawing";
+    private static final String PERF_SHADOWS_HALF_RATE = "sun_shadows_half_rate";
+    private static final String PERF_LAZY_RESOLVES = "lazy_resolves";
     private static final String PERF_TINY = "tiny_picture";
     private static final String PERF_SAFE_MODE = "safe_mode";
     private static final String PERF_WATER_REFLECTIONS = "water_reflection_interval";
@@ -1148,6 +1157,11 @@ public class LauncherActivity extends Activity {
                 "Nothing casts a sun shadow; the shadow map is not drawn.",
                 perf.getBoolean(PERF_SHADOWS_OFF, false));
         panel.addView(shadows, matchWrap(dp(4)));
+        android.widget.CheckBox halfShadows = styledCheck("Half-rate sun shadows",
+                "Redraws sun shadows every other frame. Shadows may flicker or lag while "
+                        + "moving. No effect while sun shadows are off.",
+                perf.getBoolean(PERF_SHADOWS_HALF_RATE, false));
+        panel.addView(halfShadows, matchWrap(dp(4)));
         android.widget.CheckBox turbo = styledCheck("GPU turbo",
                 "Keeps the Adreno GPU at its highest clock. More heat and battery use.",
                 perf.getBoolean(PERF_GPU_TURBO, false));
@@ -1192,6 +1206,7 @@ public class LauncherActivity extends Activity {
             perf.edit()
                     .putBoolean(PERF_HALF_DRAW_DISTANCE, drawDistance.isChecked())
                     .putBoolean(PERF_SHADOWS_OFF, shadows.isChecked())
+                    .putBoolean(PERF_SHADOWS_HALF_RATE, halfShadows.isChecked())
                     .putBoolean(PERF_GPU_TURBO, turbo.isChecked())
                     .putBoolean(PERF_SUSTAINED, sustained.isChecked())
                     .putBoolean(PERF_SAFE_MODE, safeMode.isChecked())
@@ -1297,6 +1312,10 @@ public class LauncherActivity extends Activity {
                 intent.putExtra(LibertyActivity.EXTRA_HUD, perf.getBoolean(PERF_HUD, true));
                 intent.putExtra(LibertyActivity.EXTRA_NO_SCREEN_WAIT,
                         perf.getBoolean(PERF_NO_SCREEN_WAIT, false));
+                intent.putExtra(LibertyActivity.EXTRA_SHADOWS_HALF_RATE,
+                        perf.getBoolean(PERF_SHADOWS_HALF_RATE, false));
+                intent.putExtra(LibertyActivity.EXTRA_LAZY_RESOLVES,
+                        perf.getBoolean(PERF_LAZY_RESOLVES, false));
                 intent.putExtra(LibertyActivity.EXTRA_OLD_DRAWING,
                         perf.getBoolean(PERF_OLD_DRAWING, false));
                 intent.putExtra(LibertyActivity.EXTRA_TINY_PICTURE,

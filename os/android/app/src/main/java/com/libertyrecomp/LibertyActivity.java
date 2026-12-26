@@ -105,6 +105,11 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_NO_SCREEN_WAIT = "perf_no_screen_wait";
     /** Launcher "Old drawing method": turns off record-ahead and parallel DXT decoding. */
     static final String EXTRA_OLD_DRAWING = "perf_old_drawing";
+    /** Launcher "Half-rate sun shadows": see gta4_native_shadow_interval. */
+    static final String EXTRA_SHADOWS_HALF_RATE = "perf_shadows_half_rate";
+    /** Launcher "Skip unused copies": see gta4_native_lazy_resolves. */
+    static final String EXTRA_LAZY_RESOLVES = "perf_lazy_resolves";
+    private static final String[] LAZY_RESOLVES_ARGUMENTS = {"--gta4_native_lazy_resolves=true"};
     private static final String[] OLD_DRAWING_ARGUMENTS = {
             "--present_record_ahead=false", "--gta4_dxt_decode_helpers=0"};
     /** Launcher "360p picture". */
@@ -319,7 +324,9 @@ public class LibertyActivity extends SDLActivity {
         arguments.removeIf(a -> a.startsWith("--gta4_native_shadow_interval")
                 || a.startsWith("--gta4_native_water_reflection_interval")
                 || a.startsWith("--gta4_native_environment_reflection_interval"));
-        arguments.add("--gta4_native_shadow_interval=" + (shadowsOff ? 0 : 1));
+        boolean shadowsHalfRate = intent.getBooleanExtra(EXTRA_SHADOWS_HALF_RATE, false);
+        arguments.add("--gta4_native_shadow_interval="
+                + (shadowsOff ? 0 : shadowsHalfRate ? 2 : 1));
         arguments.removeIf(a -> a.startsWith("--android_gpu_turbo"));
         arguments.add("--android_gpu_turbo=" + intent.getBooleanExtra(EXTRA_GPU_TURBO, false));
         // Only adds: safe mode can also come from args.txt (scripts/regress.sh --safe).
@@ -366,6 +373,9 @@ public class LibertyActivity extends SDLActivity {
         // After Max FPS mode, which asks for 480p.
         if (intent.getBooleanExtra(EXTRA_TINY_PICTURE, false)) {
             override(arguments, TINY_PICTURE_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_LAZY_RESOLVES, false)) {
+            override(arguments, LAZY_RESOLVES_ARGUMENTS);
         }
         if (intent.getBooleanExtra(EXTRA_OLD_DRAWING, false)) {
             override(arguments, OLD_DRAWING_ARGUMENTS);
