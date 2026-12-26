@@ -174,12 +174,14 @@ class FramePublicationGate {
   }
   bool Wait(uint64_t serial) {
     std::unique_lock lock(mutex_);
-    const uint64_t epoch = epoch_;
-    // A minimized/occluded window or missing callback must not hang the title.
-    // This is a watchdog, never a frame-rate target.
-    return condition_.wait_for(lock, std::chrono::milliseconds(250), [&] {
-      return stopped_ || !available_ || !limited_ || epoch_ != epoch || admitted_ >= serial;
-    });
+    return WaitLocked(lock, serial);
+  }
+  // Waits until the screen has taken the newest publication. Called before the
+  // next Publish, this lets the producer record one frame while the previous one
+  // waits for its slot, without ever replacing a frame that was not shown.
+  bool WaitForLatest() {
+    std::unique_lock lock(mutex_);
+    return WaitLocked(lock, published_);
   }
   void SetAvailable(bool value) {
     std::lock_guard lock(mutex_);
@@ -193,6 +195,14 @@ class FramePublicationGate {
     condition_.notify_all();
   }
  private:
+  bool WaitLocked(std::unique_lock<std::mutex>& lock, uint64_t serial) {
+    const uint64_t epoch = epoch_;
+    // A minimized/occluded window or missing callback must not hang the title.
+    // This is a watchdog, never a frame-rate target.
+    return condition_.wait_for(lock, std::chrono::milliseconds(250), [&] {
+      return stopped_ || !available_ || !limited_ || epoch_ != epoch || admitted_ >= serial;
+    });
+  }
   std::mutex mutex_;
   std::condition_variable condition_;
   uint64_t published_ = 0, accepted_ = 0, admitted_=0, epoch_ = 0;
