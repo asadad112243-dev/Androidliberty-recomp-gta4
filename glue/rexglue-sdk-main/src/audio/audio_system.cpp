@@ -13,11 +13,14 @@
 #include <sys/resource.h>
 #include <android/log.h>
 #include <cerrno>
+#include <ctime>
+#include <sched.h>
 #include <unistd.h>
 #endif
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <string>
 #include <rex/assert.h>
 #include <rex/audio/audio_driver.h>
 #include <rex/audio/audio_system.h>
@@ -63,6 +66,61 @@ REXCVAR_DEFINE_INT32(
 #include "handoff_trace.inc"
 
 namespace rex::audio {
+
+#if defined(__ANDROID__)
+namespace {
+
+// Logs every 10 s how long the guest mixer takes per block, beside the output's
+// "blocks were silence" line. A block is 5.3 ms of sound. CPU time close to the
+// total means the mixer is slow; far below it means the mixer is waiting.
+class MixerTimer {
+ public:
+  void Begin() {
+    wall_start_ = Now(CLOCK_MONOTONIC);
+    cpu_start_ = Now(CLOCK_THREAD_CPUTIME_ID);
+  }
+
+  void End() {
+    const int64_t now = Now(CLOCK_MONOTONIC);
+    wall_ += now - wall_start_;
+    cpu_ += Now(CLOCK_THREAD_CPUTIME_ID) - cpu_start_;
+    ++blocks_;
+    const int core = sched_getcpu();
+    if (core >= 0 && core < int(cores_.size())) ++cores_[core];
+    if (!report_start_) report_start_ = now;
+    if (now - report_start_ < 10'000'000'000LL) return;
+
+    std::string cores;
+    for (size_t i = 0; i < cores_.size(); ++i) {
+      if (cores_[i]) cores += " " + std::to_string(i) + ":" + std::to_string(cores_[i]);
+    }
+    const uint64_t kicks = g_xma_kick_stats.kicks.exchange(0, std::memory_order_relaxed);
+    const uint64_t kick_ns = g_xma_kick_stats.ns.exchange(0, std::memory_order_relaxed);
+    REXAPU_WARN(
+        "mixer: {} blocks in {:.1f} s, {:.2f} ms each ({:.2f} ms on CPU); sound decoding {} "
+        "requests, {:.0f} ms in all; blocks per core:{}",
+        blocks_, (now - report_start_) / 1e9, wall_ / 1e6 / blocks_, cpu_ / 1e6 / blocks_, kicks,
+        kick_ns / 1e6, cores);
+    report_start_ = now;
+    wall_ = cpu_ = 0;
+    blocks_ = 0;
+    cores_.fill(0);
+  }
+
+ private:
+  static int64_t Now(clockid_t clock) {
+    timespec time{};
+    clock_gettime(clock, &time);
+    return int64_t(time.tv_sec) * 1'000'000'000LL + time.tv_nsec;
+  }
+
+  int64_t wall_start_ = 0, cpu_start_ = 0, report_start_ = 0, wall_ = 0, cpu_ = 0;
+  uint32_t blocks_ = 0;
+  std::array<uint32_t, 16> cores_{};
+};
+
+}  // namespace
+#endif
 
 AudioSystem::AudioSystem(runtime::FunctionDispatcher* function_dispatcher)
     : memory_(function_dispatcher->memory()),
@@ -138,6 +196,9 @@ void AudioSystem::WorkerThreadMain() {
 
   // Main run loop.
   uint32_t diag_pump_count = 0;
+#if defined(__ANDROID__)
+  MixerTimer mixer_timer;
+#endif
   while (worker_running_) {
     diagnostics::gta4_transition::RecordSteady(
         diagnostics::gta4_transition::EventSource::kAudio,
@@ -211,8 +272,14 @@ void AudioSystem::WorkerThreadMain() {
             client_callback_arg);
         handoff::Span handoff_callback("guest-mixer", index, client_callback, client_callback_arg);
         uint64_t args[] = {client_callback_arg};
+#if defined(__ANDROID__)
+        mixer_timer.Begin();
+#endif
         function_dispatcher_->Execute(worker_thread_->thread_state(), client_callback, args,
                                       rex::countof(args));
+#if defined(__ANDROID__)
+        mixer_timer.End();
+#endif
         diagnostics::gta4_transition::RecordSteady(
             diagnostics::gta4_transition::EventSource::kAudio,
             diagnostics::gta4_transition::EventType::kAudioCallbackEnd,

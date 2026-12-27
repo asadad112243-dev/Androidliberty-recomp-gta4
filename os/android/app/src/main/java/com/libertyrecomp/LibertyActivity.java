@@ -105,6 +105,12 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_NO_SCREEN_WAIT = "perf_no_screen_wait";
     /** Launcher "Old drawing method": turns off record-ahead and parallel DXT decoding. */
     static final String EXTRA_OLD_DRAWING = "perf_old_drawing";
+    /** Launcher "Old sound decoding": XMA on its own thread again (xma_decode_inline). */
+    static final String EXTRA_OLD_SOUND = "perf_old_sound";
+    /** Launcher "Sound on fast cores" (non-Adreno only): see gta4_audio_big_cores. */
+    static final String EXTRA_SOUND_FAST_CORES = "perf_sound_fast_cores";
+    private static final String[] OLD_SOUND_ARGUMENTS = {"--xma_decode_inline=false"};
+    private static final String[] SOUND_FAST_CORES_ARGUMENTS = {"--gta4_audio_big_cores=true"};
     /** Launcher "Half-rate sun shadows": see gta4_native_shadow_interval. */
     static final String EXTRA_SHADOWS_HALF_RATE = "perf_shadows_half_rate";
     /** Launcher "Skip unused copies": see gta4_native_lazy_resolves. */
@@ -374,6 +380,12 @@ public class LibertyActivity extends SDLActivity {
         }
         if (intent.getBooleanExtra(EXTRA_OLD_DRAWING, false)) {
             override(arguments, OLD_DRAWING_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_OLD_SOUND, false)) {
+            override(arguments, OLD_SOUND_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_SOUND_FAST_CORES, false)) {
+            override(arguments, SOUND_FAST_CORES_ARGUMENTS);
         }
     }
 

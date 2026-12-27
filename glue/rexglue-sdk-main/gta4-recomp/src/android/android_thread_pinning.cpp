@@ -41,11 +41,15 @@ REXCVAR_DEFINE_UINT32(gta4_thread_pinning, 0, "GTA IV/Performance",
                       "(0 = leave scheduling to Android)")
     .range(0, 4);
 
+REXCVAR_DEFINE_BOOL(gta4_audio_big_cores, false, "GTA IV/Performance",
+                    "Keep the sound mixer and decoder threads on the two fast cores");
+
 namespace {
 
 struct ThreadStat {
   uint64_t ticks = 0;
   bool audio = false;  // a sound thread or realtime: left on every core
+  bool mixer = false;  // the game's mixer or XMA decoder
   long nice = 0;
   long core = -1;      // the core it last ran on
 };
@@ -67,6 +71,8 @@ ThreadStat ReadThreadStat(pid_t tid) {
   for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
   const bool sound = name.find("audio") != std::string::npos ||
                      name.find("xma") != std::string::npos;
+  const bool mixer = name.find("audio worker") != std::string::npos ||
+                     name.find("xma") != std::string::npos;
   // Field 19 is nice, 39 the core, 41 the scheduling policy (1 FIFO, 2 RR).
   unsigned long long utime = 0, stime = 0;
   long nice = 0, policy = 0, core = -1;
@@ -82,7 +88,7 @@ ThreadStat ReadThreadStat(pid_t tid) {
     }
   }
   const bool realtime = policy == 1 || policy == 2;
-  return {utime + stime, sound || realtime, nice, core};
+  return {utime + stime, sound || realtime, mixer, nice, core};
 }
 
 long ReadSysfsLong(const char* format, int cpu) {
@@ -229,6 +235,7 @@ void PinningLoop() {
   uint32_t applied = 0;
   std::vector<std::pair<pid_t, int>> held;  // pinned threads and their cores
   bool reported_reset = false;
+  bool reported_mixer = false;
   std::vector<Watched> watched;
   unsigned passes = 0, checks = 0, outside = 0;
   for (;;) {
@@ -236,6 +243,8 @@ void PinningLoop() {
     const uint32_t pinned = std::min<uint32_t>(REXCVAR_GET(gta4_thread_pinning), 4);
     std::vector<std::pair<uint64_t, pid_t>> usage;
     std::vector<pid_t> audio;
+    std::vector<pid_t> mixer;  // held on the fast cores, when asked
+    const bool mixer_on_big = REXCVAR_GET(gta4_audio_big_cores);
     std::unordered_map<pid_t, uint64_t> current;
     if (DIR* directory = opendir("/proc/self/task")) {
       while (dirent* entry = readdir(directory)) {
@@ -245,7 +254,7 @@ void PinningLoop() {
         const uint64_t ticks = stat.ticks;
         current[tid] = ticks;
         if (stat.audio) {
-          audio.push_back(tid);
+          (mixer_on_big && stat.mixer ? mixer : audio).push_back(tid);
           continue;
         }
         // A thread not seen last time started since then, so all its time is
@@ -277,6 +286,18 @@ void PinningLoop() {
       checks = outside = 0;
     }
     watched.clear();
+    if (!mixer.empty()) {
+      cpu_set_t fast;
+      CPU_ZERO(&fast);
+      CPU_SET(cores[0], &fast);
+      CPU_SET(cores[1], &fast);
+      for (pid_t tid : mixer) SetAffinity(tid, fast);
+      if (!reported_mixer) {
+        reported_mixer = true;
+        __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                            "thread-pinning: sound threads on cores %d,%d", cores[0], cores[1]);
+      }
+    }
     if (!pinned && !applied) continue;
     std::sort(usage.rbegin(), usage.rend());
     cpu_set_t rest;

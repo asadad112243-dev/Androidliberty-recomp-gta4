@@ -296,6 +296,20 @@ public class LauncherActivity extends Activity {
         oldDrawing.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_OLD_DRAWING, on).apply());
         left.addView(oldDrawing, matchWrap(dp(4)));
+        android.widget.CheckBox oldSound = styledCheck("Old sound decoding",
+                "Undoes the newest sound change. Use it to compare.",
+                perf.getBoolean(PERF_OLD_SOUND, false));
+        oldSound.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_OLD_SOUND, on).apply());
+        left.addView(oldSound, matchWrap(dp(4)));
+        if (!LibertyActivity.isAdrenoGpu()) {
+            android.widget.CheckBox soundCores = styledCheck("Sound on fast cores (test)",
+                    "Keeps the sound threads on the two fast cores. May lower FPS.",
+                    perf.getBoolean(PERF_SOUND_FAST_CORES, false));
+            soundCores.setOnCheckedChangeListener((box, on) ->
+                    perf.edit().putBoolean(PERF_SOUND_FAST_CORES, on).apply());
+            left.addView(soundCores, matchWrap(dp(4)));
+        }
         android.widget.CheckBox lazyCopies = styledCheck("Skip unused copies (test)",
                 "Skips picture copies the game has not used lately. A reflection or effect "
                         + "may show one old frame when it comes back.",
@@ -1128,6 +1142,8 @@ public class LauncherActivity extends Activity {
     private static final String PERF_SPEED_BOOST = "speed_boost";
     private static final String PERF_NO_SCREEN_WAIT = "no_screen_wait";
     private static final String PERF_OLD_DRAWING = "old_drawing";
+    private static final String PERF_OLD_SOUND = "old_sound";
+    private static final String PERF_SOUND_FAST_CORES = "sound_fast_cores";
     private static final String PERF_SHADOWS_HALF_RATE = "sun_shadows_half_rate";
     private static final String PERF_LAZY_RESOLVES = "lazy_resolves";
     private static final String PERF_TINY = "tiny_picture";
@@ -1331,6 +1347,12 @@ public class LauncherActivity extends Activity {
                         perf.getBoolean(PERF_LAZY_RESOLVES, false));
                 intent.putExtra(LibertyActivity.EXTRA_OLD_DRAWING,
                         perf.getBoolean(PERF_OLD_DRAWING, false));
+                intent.putExtra(LibertyActivity.EXTRA_OLD_SOUND,
+                        perf.getBoolean(PERF_OLD_SOUND, false));
+                if (!LibertyActivity.isAdrenoGpu()) {
+                    intent.putExtra(LibertyActivity.EXTRA_SOUND_FAST_CORES,
+                            perf.getBoolean(PERF_SOUND_FAST_CORES, false));
+                }
                 intent.putExtra(LibertyActivity.EXTRA_TINY_PICTURE,
                         perf.getBoolean(PERF_TINY, false));
                 intent.putExtra(LibertyActivity.EXTRA_SPEED_BOOST,
