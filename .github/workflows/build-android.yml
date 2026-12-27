@@ -2,7 +2,7 @@ name: Build Android APK
 
 # Builds the APK on GitHub's machines, so no PC is needed. The scripts are
 # written for Git Bash on Windows, hence the Windows runner.
-run-name: ${{ inputs.pgo_generate && 'PGO recording APK' || github.event.head_commit.message || 'Build Android APK' }}
+run-name: ${{ inputs.pgo_generate && 'PGO recording APK' || 'Build Android APK' }}
 on:
   workflow_dispatch:
     inputs:
