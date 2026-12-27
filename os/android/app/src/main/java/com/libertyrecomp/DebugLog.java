@@ -121,6 +121,47 @@ final class DebugLog {
     }
 
     /** Appends a file; of a long one only the start (device, settings) and the end. */
+    /** The counters a PGO recording build has written (android_pgo_dump.cpp). */
+    static File[] pgoProfiles(Context context) {
+        File[] files = new File(context.getFilesDir(), "pgo")
+                .listFiles((dir, name) -> name.endsWith(".profraw"));
+        return files != null ? files : new File[0];
+    }
+
+    /**
+     * Zips the PGO profiles into Downloads: they are in the app's private storage,
+     * which no file manager can open. Returns the file name, or null.
+     */
+    static String savePgoProfiles(Context context) {
+        File[] files = pgoProfiles(context);
+        if (files.length == 0) return null;
+        String name = "liberty-pgo-"
+                + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".zip";
+        ContentResolver resolver = context.getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+        values.put(MediaStore.Downloads.MIME_TYPE, "application/zip");
+        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) return null;
+        try (java.util.zip.ZipOutputStream zip =
+                new java.util.zip.ZipOutputStream(resolver.openOutputStream(uri))) {
+            byte[] buffer = new byte[1 << 16];
+            for (File file : files) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(file.getName()));
+                try (java.io.InputStream in = new java.io.FileInputStream(file)) {
+                    for (int n; (n = in.read(buffer)) > 0; ) zip.write(buffer, 0, n);
+                }
+                zip.closeEntry();
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "could not save the PGO profile", e);
+            resolver.delete(uri, null, null);
+            return null;
+        }
+        return name;
+    }
+
     private static void append(OutputStream out, File file) throws IOException {
         if (!file.isFile()) return;
         out.write(("\n===== " + file.getName() + " =====\n").getBytes(StandardCharsets.UTF_8));

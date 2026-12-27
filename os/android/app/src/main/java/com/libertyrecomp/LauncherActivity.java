@@ -343,6 +343,19 @@ public class LauncherActivity extends Activity {
         reportParams.topMargin = dp(10);
         left.addView(saveReport, reportParams);
 
+        // Only after playing a PGO recording build.
+        if (DebugLog.pgoProfiles(this).length > 0) {
+            Button savePgo = button("Save PGO profile to Downloads", false);
+            savePgo.setOnClickListener(v -> new Thread(() -> {
+                String name = DebugLog.savePgoProfiles(this);
+                mMain.post(() -> toast(name != null ? "Saved to Downloads: " + name
+                        : "Could not save the PGO profile."));
+            }, "SavePgo").start());
+            LinearLayout.LayoutParams pgoParams = new LinearLayout.LayoutParams(dp(260), dp(44));
+            pgoParams.topMargin = dp(10);
+            left.addView(savePgo, pgoParams);
+        }
+
         TextView debugNote = text("The debug log is saved to Android/data/" + getPackageName()
                 + "/files/" + DebugLog.DIRECTORY + "/. Attach the newest one when you open an issue "
                 + "on GitHub.", 11, R.color.picker_muted);

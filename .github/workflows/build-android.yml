@@ -2,8 +2,14 @@ name: Build Android APK
 
 # Builds the APK on GitHub's machines, so no PC is needed. The scripts are
 # written for Git Bash on Windows, hence the Windows runner.
+run-name: ${{ inputs.pgo_generate && 'PGO recording APK' || github.event.head_commit.message || 'Build Android APK' }}
 on:
   workflow_dispatch:
+    inputs:
+      pgo_generate:
+        description: PGO recording build (slower; records a profile while you play)
+        type: boolean
+        default: false
   push:
     branches: [phone-fixes]
 
@@ -11,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-android-${{ github.ref }}
+  group: build-android-${{ github.ref }}-${{ inputs.pgo_generate || false }}
   cancel-in-progress: true
 
 jobs:
@@ -21,6 +27,7 @@ jobs:
     env:
       # env.sh otherwise asks adb for a connected phone; there is none here.
       SERIAL: none
+      LIBERTY_PGO_GENERATE: ${{ inputs.pgo_generate && '1' || '0' }}
     defaults:
       run:
         shell: bash
@@ -97,6 +104,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/phone-fixes'
         with:
-          name: LibertyRecomp-android
+          name: LibertyRecomp-android${{ inputs.pgo_generate && '-pgo-recording' || '' }}
           path: os/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

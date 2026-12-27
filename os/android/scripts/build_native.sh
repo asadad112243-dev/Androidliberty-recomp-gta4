@@ -18,7 +18,34 @@ python "$APP_DIR/scripts/materialize_symlinks.py"
 # inline LSE atomics instead of outline-atomic calls, and native ELF TLS
 # (API 29+) instead of emulated TLS. Both are hot in the guest thread.
 CPU_FLAGS="-march=armv8.2-a -fno-emulated-tls"
-if [ ! -f "$BUILD_DIR/build.ninja" ] || ! grep -q -- "-fno-emulated-tls" "$BUILD_DIR/CMakeCache.txt"; then
+
+# Profile-guided optimisation of libmain and the renderer (docs/android/PGO.md).
+# LIBERTY_PGO_GENERATE=1 builds the recording APK. Otherwise any profiles saved
+# from the phone into os/android/pgo/*.zip are merged and used.
+PGO=""
+if [ "${LIBERTY_PGO_GENERATE:-0}" = "1" ]; then
+  PGO=generate
+elif compgen -G "$APP_DIR/pgo/*.zip" > /dev/null; then
+  PGO_WORK="$REPO/out/pgo"
+  rm -rf "$PGO_WORK"
+  mkdir -p "$PGO_WORK/raw"
+  for zip in "$APP_DIR"/pgo/*.zip; do
+    python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+      "$(cygpath -m "$zip")" "$(cygpath -m "$PGO_WORK/raw/$(basename "$zip" .zip)")"
+  done
+  RAW=()
+  while IFS= read -r file; do RAW+=("$(cygpath -m "$file")"); done \
+    < <(find "$PGO_WORK/raw" -name '*.profraw')
+  [ "${#RAW[@]}" -gt 0 ] || { echo "!! os/android/pgo has no .profraw files"; exit 1; }
+  # Named after its content, so a new profile rebuilds what it affects.
+  PGO="$(cygpath -m "$PGO_WORK/merged-$(cat "$APP_DIR"/pgo/*.zip | sha256sum | cut -c1-12).profdata")"
+  "$NDK_BIN/llvm-profdata" merge -o "$PGO" "${RAW[@]}"
+fi
+echo "== PGO: ${PGO:-off}"
+CACHED_PGO="$(sed -n 's/^LIBERTY_ANDROID_PGO:[A-Z]*=//p' "$BUILD_DIR/CMakeCache.txt" 2>/dev/null || true)"
+
+if [ ! -f "$BUILD_DIR/build.ninja" ] || ! grep -q -- "-fno-emulated-tls" "$BUILD_DIR/CMakeCache.txt" \
+    || [ "$CACHED_PGO" != "$PGO" ]; then
   echo "== configuring $BUILD_TYPE in $BUILD_DIR"
   cmake -S "$REPO" -B "$BUILD_DIR" -G Ninja \
     -DCMAKE_C_FLAGS="$CPU_FLAGS" \
@@ -30,6 +57,7 @@ if [ ! -f "$BUILD_DIR/build.ninja" ] || ! grep -q -- "-fno-emulated-tls" "$BUILD
     -DANDROID_STL=c++_shared \
     -DLIBERTY_RECOMP_TARGET_PLATFORM=android \
     -DLIBERTY_RECOMP_ANDROID_RUNTIME_ASSETS=ON \
+    -DLIBERTY_ANDROID_PGO="$PGO" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DREXGLUE_ENABLE_TRACY=OFF \
