@@ -168,8 +168,8 @@ Left in the callback: the existing `frames_mutex_` (shared with the producer),
   `xma_decoder.cpp` not checked on the host (FFmpeg headers missing).
 - The Android-only mixer timer block compiles on the host.
 - Java: no errors other than the generated `R` class being absent.
-- Android build: see the Actions run for this commit. It is also the first build
-  of `41099e2`, `237bd46` and `a865847`.
+- Android build: passed, run 52115544021 (`28526c4`), same signing key. It is
+  also the first build of `41099e2`, `237bd46` and `a865847`.
 
 ### Device test (not done)
 
