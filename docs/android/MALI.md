@@ -48,12 +48,16 @@ These are set on the phone, not by the app:
 - 540p output, FXAA/SMAA off, motion blur off: the Mali-G57 MC2 is the limiting factor.
 - Traffic/ped density 0.3 (default 0.4): the render thread replays every draw.
 - `--gta4_fps_guard=2`, 30 FPS limit: a locked 30 is steadier than an uneven 40-60.
-- `--gta4_thread_pinning=2`: render and recorder threads on the two A76 cores.
+- `--gta4_thread_pinning=0` (off until measured). 2 keeps the render thread and the recorder on the
+  two A76 cores; the threads are picked by their job, not by how busy they are.
 - `--android_thermal_guard=true`: lowers draw distance before throttling.
 - `--android_display_hz=60`: asks for the 60 Hz panel mode (see above).
 
-`args.txt` is only created on the first launch. After updating the APK, delete `args.txt` in the
-app's data folder (or clear app data) to pick up this profile.
+`args.txt` is created on the first launch. After an APK update, new or changed defaults are
+merged into it: your own edits stay, and a line you deleted or commented out stays off. The first
+such update cannot tell a deleted line from a new one, so it adds only the anti-aliasing fix, the
+audio queue and the display rate. The file as it was before the last merge is kept in
+`args.txt.bak`. Do not clear app data for this: it also deletes the game and saves.
 
 ## Launcher switches
 
@@ -63,8 +67,9 @@ app's data folder (or clear app data) to pick up this profile.
   pedestrians at 0.2. Untested on hardware; expect visual bugs. Saving the in-game Display menu
   while it is on keeps these values after you switch it off.
 
-- **Fast-core pinning** (off by default): `gta4_thread_pinning=2`. It confines every other thread
-  to the Cortex-A55 cores, so compare frame rates with it off and on.
+- **Fast-core pinning** (off by default): `gta4_thread_pinning=2`. The render thread and the
+  recorder may only run on the two A76 cores; other threads are not restricted. Compare frame
+  rates with it off and on.
 - **Show FPS on screen** (on by default): FPS, render size, temperature and free RAM; the GPU's
   own time for a frame; the draw thread's time (working, and blocked on the screen, the GPU or
   the submit); and the three busiest threads with their cores. Logged every 5 seconds.

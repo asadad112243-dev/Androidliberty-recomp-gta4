@@ -47,6 +47,9 @@
 #include <rex/ui/window.h>
 
 #include "gta4_init.h"
+#if REX_PLATFORM_ANDROID
+#include "android/android_thread_pinning.h"
+#endif
 #include "gta4_gpu_pass_context.h"
 #include "gta4_aspect_hooks.h"
 #include "gta4_aspect_resolution.h"
@@ -229,6 +232,9 @@ constexpr uint32_t kViewportProjectionOffset = 0x1C0;
 constexpr uint32_t kSkySunDirectionOffset = 0x90;
 constexpr uint32_t kSkySunColorOffset = 0x1C0;
 constexpr uint32_t kOriginalShadowMapBaseSize = 256;
+// Gives a 640x640 sun shadow atlas. Not lower: the renderer recognizes the
+// shadow passes by a square depth target of 512 and up.
+constexpr uint32_t kMinimumShadowMapBaseSize = 128;
 constexpr uint32_t kOriginalDrawableReferenceLimit = 13000;
 constexpr uint32_t kPointShadowCacheBaseMultiplier = 8;
 constexpr uint32_t kShadowQualityTable = 0x82C595C0;
@@ -4931,7 +4937,7 @@ extern "C" void sub_82270A08(PPCContext& ctx, uint8_t* base) {
     const uint32_t maximum_base_size =
         capabilities.max_image_dimension_2d / kPointShadowCacheBaseMultiplier;
     effective_base_size = std::min(effective_base_size, maximum_base_size);
-    effective_base_size = std::max(effective_base_size, kOriginalShadowMapBaseSize);
+    effective_base_size = std::max(effective_base_size, kMinimumShadowMapBaseSize);
   } else {
     effective_base_size = kOriginalShadowMapBaseSize;
     REXLOG_WARN(
@@ -7578,6 +7584,9 @@ extern "C" void sub_82A467D8(PPCContext& ctx, uint8_t* base) {
   StoreU32(base, device + kSubmittedFrameOffset, submitted_frame);
   StoreU8(base, device + 10941, LoadU8(base, device + 10941) & uint8_t(0xEF));
   StoreAllDirty(base, device);
+#if REX_PLATFORM_ANDROID
+  gta4::NoteFrameThread();
+#endif
 
   PresentCommand command{};
   command.device = device;

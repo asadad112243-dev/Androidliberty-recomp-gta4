@@ -1,13 +1,19 @@
-// Keeps the busiest threads of the process on dedicated big cores.
+// Keeps the threads that carry the frame on the fast cores.
 //
-// Six threads carry the frame (guest render thread, recorder, command worker,
-// and three lighter ones) and the scheduler moves them freely: the guest
-// render thread was seen on a little core while the prime core idled, and the
-// recorder spent ~30% of each frame off-CPU. Every two seconds this ranks the
-// process's threads by CPU time over the last interval, gives the top ones a
-// big core each (fastest first) and confines every other thread to the
-// remaining cores. Threads are re-ranked continuously, so roles that move
-// between threads (loading, cutscenes) follow.
+// The scheduler moves them freely: the guest render thread was seen on a little
+// core while the prime core idled. Every two seconds this finds the threads by
+// their job, not by how busy they are (a ranking by processor time picked
+// loading and sound threads and left the recorder on the little cores):
+//
+//   1. the guest thread that presents frames (see NoteFrameThread),
+//   2. the recorder ("GtaRecorder"), or the command worker ("GtaWorker") when
+//      there is no recorder,
+//   3. the game's main thread ("Main XThread"),
+//   4. the command worker.
+//
+// gta4_thread_pinning says how many of them, in that order, may only run on the
+// two fastest cores. They share both cores rather than holding one each, and no
+// other thread is confined: keeping the rest on the little cores cost frames.
 //
 // Audio threads (known by name, or realtime) are never confined: on the
 // leftover cores they compete with streaming and loading, and the little cores
@@ -21,6 +27,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -29,16 +36,17 @@
 #include <cstring>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 #include <android/log.h>
 
 #include <rex/cvar.h>
 
+#include "android_thread_pinning.h"
+
 REXCVAR_DEFINE_UINT32(gta4_thread_pinning, 0, "GTA IV/Performance",
-                      "Give the N busiest threads a big core each and keep the others off them "
-                      "(0 = leave scheduling to Android)")
+                      "Keep this many of the frame's threads (render, recorder, main, worker) "
+                      "on the two fast cores (0 = leave scheduling to Android)")
     .range(0, 4);
 
 REXCVAR_DEFINE_BOOL(gta4_audio_big_cores, false, "GTA IV/Performance",
@@ -46,8 +54,11 @@ REXCVAR_DEFINE_BOOL(gta4_audio_big_cores, false, "GTA IV/Performance",
 
 namespace {
 
+// The thread that last presented a frame.
+std::atomic<pid_t> g_frame_thread{0};
+
 struct ThreadStat {
-  uint64_t ticks = 0;
+  std::string name;    // lower case
   bool audio = false;  // a sound thread or realtime: left on every core
   bool mixer = false;  // the game's mixer or XMA decoder
   long nice = 0;
@@ -64,7 +75,7 @@ ThreadStat ReadThreadStat(pid_t tid) {
   std::fclose(file);
   buffer[length] = 0;
   const char* open = std::strchr(buffer, '(');
-  // Fields after the parenthesized name: state is field 3, utime 14, stime 15.
+  // Fields after the parenthesized name: state is field 3.
   const char* p = std::strrchr(buffer, ')');
   if (!p || !open || open > p) return {};
   std::string name(open + 1, p);
@@ -74,21 +85,18 @@ ThreadStat ReadThreadStat(pid_t tid) {
   const bool mixer = name.find("audio worker") != std::string::npos ||
                      name.find("xma") != std::string::npos;
   // Field 19 is nice, 39 the core, 41 the scheduling policy (1 FIFO, 2 RR).
-  unsigned long long utime = 0, stime = 0;
   long nice = 0, policy = 0, core = -1;
   int field = 2;
   for (const char* c = p + 1; *c && field < 41; ++c) {
     if (*c == ' ') {
       ++field;
-      if (field == 14) utime = std::strtoull(c + 1, nullptr, 10);
-      if (field == 15) stime = std::strtoull(c + 1, nullptr, 10);
       if (field == 19) nice = std::strtol(c + 1, nullptr, 10);
       if (field == 39) core = std::strtol(c + 1, nullptr, 10);
       if (field == 41) policy = std::strtol(c + 1, nullptr, 10);
     }
   }
   const bool realtime = policy == 1 || policy == 2;
-  return {utime + stime, sound || realtime, mixer, nice, core};
+  return {std::move(name), sound || realtime, mixer, nice, core};
 }
 
 long ReadSysfsLong(const char* format, int cpu) {
@@ -167,13 +175,13 @@ void SetAffinity(pid_t tid, const cpu_set_t& set) {
   }
 }
 
-// Whether a pinned thread is still on only its own core. Some phones move the
-// threads back on their own, which makes pinning do nothing.
-bool StillOn(pid_t tid, int cpu) {
+// Whether a pinned thread may still only run on the cores asked for. Some
+// phones move threads back on their own, which makes pinning do nothing.
+bool StillOn(pid_t tid, const cpu_set_t& asked) {
   cpu_set_t set;
   CPU_ZERO(&set);
   if (syscall(__NR_sched_getaffinity, tid, sizeof(set), &set) < 0) return true;
-  return CPU_COUNT(&set) == 1 && CPU_ISSET(cpu, &set);
+  return CPU_EQUAL(&set, &asked);
 }
 
 // First line of a /proc or /sys file, "?" when it is closed to apps.
@@ -197,7 +205,7 @@ std::string CoreList(const cpu_set_t& set) {
   return list.empty() ? "?" : list;
 }
 
-// What was asked for one of the busiest threads, checked two seconds later.
+// What was asked for one of the frame threads, checked two seconds later.
 struct Watched {
   pid_t tid;
   cpu_set_t asked;
@@ -228,12 +236,23 @@ void ReportWatched(const std::vector<Watched>& watched, unsigned checks, unsigne
   }
 }
 
+// Threads recognised by name. A new thread inherits its creator's name, so the
+// lowest thread id wins: that is the one that named itself.
+void Claim(pid_t& role, pid_t tid) {
+  if (!role || tid < role) role = tid;
+}
+
 void PinningLoop() {
   const std::vector<int> cores = CoresByMaxFrequency();
   if (cores.size() < 6) return;
-  std::unordered_map<pid_t, uint64_t> previous;
+  cpu_set_t all, fast;
+  CPU_ZERO(&all);
+  for (int cpu : cores) CPU_SET(cpu, &all);
+  CPU_ZERO(&fast);
+  CPU_SET(cores[0], &fast);
+  CPU_SET(cores[1], &fast);
   uint32_t applied = 0;
-  std::vector<std::pair<pid_t, int>> held;  // pinned threads and their cores
+  std::vector<pid_t> held;  // the threads kept on the fast cores
   bool reported_reset = false;
   bool reported_mixer = false;
   std::vector<Watched> watched;
@@ -241,39 +260,36 @@ void PinningLoop() {
   for (;;) {
     std::this_thread::sleep_for(std::chrono::seconds(2));
     const uint32_t pinned = std::min<uint32_t>(REXCVAR_GET(gta4_thread_pinning), 4);
-    std::vector<std::pair<uint64_t, pid_t>> usage;
+    const bool mixer_on_big = REXCVAR_GET(gta4_audio_big_cores);
+    const pid_t presenting = g_frame_thread.load(std::memory_order_relaxed);
+    pid_t render = 0, recorder = 0, main_thread = 0, worker = 0;
+    std::vector<pid_t> other;
     std::vector<pid_t> audio;
     std::vector<pid_t> mixer;  // held on the fast cores, when asked
-    const bool mixer_on_big = REXCVAR_GET(gta4_audio_big_cores);
-    std::unordered_map<pid_t, uint64_t> current;
     if (DIR* directory = opendir("/proc/self/task")) {
       while (dirent* entry = readdir(directory)) {
         const pid_t tid = pid_t(std::atoi(entry->d_name));
         if (tid <= 0) continue;
         const ThreadStat stat = ReadThreadStat(tid);
-        const uint64_t ticks = stat.ticks;
-        current[tid] = ticks;
         if (stat.audio) {
           (mixer_on_big && stat.mixer ? mixer : audio).push_back(tid);
           continue;
         }
-        // A thread not seen last time started since then, so all its time is
-        // recent. Counting it as idle put new busy threads on the slow cores.
-        const auto old = previous.find(tid);
-        usage.emplace_back(
-            old != previous.end() && ticks >= old->second ? ticks - old->second : ticks, tid);
+        other.push_back(tid);
+        if (tid == presenting) render = tid;
+        if (stat.name == "gtarecorder") Claim(recorder, tid);
+        if (stat.name == "gtaworker") Claim(worker, tid);
+        if (stat.name.starts_with("main xthread")) Claim(main_thread, tid);
       }
       closedir(directory);
     }
-    previous.swap(current);
-    for (const auto& [tid, cpu] : held) {
-      if (!reported_reset && !StillOn(tid, cpu)) {
+    for (pid_t tid : held) {
+      if (!reported_reset && !StillOn(tid, fast)) {
         reported_reset = true;
         __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                            "thread-pinning: the system moved a pinned thread off core %d", cpu);
+                            "thread-pinning: the system moved a pinned thread off the fast cores");
       }
     }
-    held.clear();
     for (const Watched& thread : watched) {
       const long core = ReadThreadStat(thread.tid).core;
       if (core < 0 || core >= CPU_SETSIZE) continue;  // the thread has ended
@@ -287,10 +303,6 @@ void PinningLoop() {
     }
     watched.clear();
     if (!mixer.empty()) {
-      cpu_set_t fast;
-      CPU_ZERO(&fast);
-      CPU_SET(cores[0], &fast);
-      CPU_SET(cores[1], &fast);
       for (pid_t tid : mixer) SetAffinity(tid, fast);
       if (!reported_mixer) {
         reported_mixer = true;
@@ -299,32 +311,31 @@ void PinningLoop() {
       }
     }
     if (!pinned && !applied) continue;
-    std::sort(usage.rbegin(), usage.rend());
-    cpu_set_t rest;
-    CPU_ZERO(&rest);
-    for (size_t i = pinned; i < cores.size(); ++i) CPU_SET(cores[i], &rest);
-    for (size_t i = 0; i < usage.size(); ++i) {
-      cpu_set_t set;
-      CPU_ZERO(&set);
-      if (!pinned) {
-        for (int cpu : cores) CPU_SET(cpu, &set);
-      } else if (i < pinned) {
-        CPU_SET(cores[i], &set);
-        held.emplace_back(usage[i].second, cores[i]);
-      } else {
-        set = rest;
-      }
-      SetAffinity(usage[i].second, set);
-      if (pinned && i < 4) watched.push_back({usage[i].second, set});
+
+    std::vector<pid_t> roles;
+    const pid_t drawing = recorder ? recorder : worker;
+    for (pid_t tid : {render, drawing, main_thread, worker}) {
+      if (roles.size() >= pinned) break;
+      if (tid && std::find(roles.begin(), roles.end(), tid) == roles.end()) roles.push_back(tid);
     }
-    cpu_set_t all;
-    CPU_ZERO(&all);
-    for (int cpu : cores) CPU_SET(cpu, &all);
+    // Every thread is set on each pass: a new one inherits its creator's cores.
+    for (pid_t tid : other) {
+      const bool chosen = std::find(roles.begin(), roles.end(), tid) != roles.end();
+      SetAffinity(tid, chosen ? fast : all);
+      if (chosen) watched.push_back({tid, fast});
+    }
     for (pid_t tid : audio) SetAffinity(tid, all);
-    if (pinned != applied) {
-      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "thread-pinning: %u threads on cores %d,%d,%d",
-                          pinned, cores[0], cores[1], cores[2]);
+    if (roles != held || pinned != applied) {
+      std::string names;
+      for (pid_t tid : roles) {
+        if (!names.empty()) names += ", ";
+        names += ReadLine("/proc/self/task/" + std::to_string(tid) + "/comm");
+      }
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                          "thread-pinning: cores %d,%d for %s", cores[0], cores[1],
+                          names.empty() ? "no thread" : names.c_str());
     }
+    held = std::move(roles);
     applied = pinned;
   }
 }
@@ -335,3 +346,11 @@ const bool g_pinning_started = [] {
 }();
 
 }  // namespace
+
+namespace gta4 {
+
+void NoteFrameThread() {
+  g_frame_thread.store(gettid(), std::memory_order_relaxed);
+}
+
+}  // namespace gta4

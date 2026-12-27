@@ -111,6 +111,12 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_SOUND_FAST_CORES = "perf_sound_fast_cores";
     private static final String[] OLD_SOUND_ARGUMENTS = {"--xma_decode_inline=false"};
     private static final String[] SOUND_FAST_CORES_ARGUMENTS = {"--gta4_audio_big_cores=true"};
+    /** Launcher "Full quality shadows" (non-Adreno only): off uses the small shadows below. */
+    static final String EXTRA_FULL_SHADOWS = "perf_full_shadows";
+    /** A quarter of the shadow map's pixels; only while the player has not picked a size. */
+    private static final String[] SMALL_SHADOW_MAP = {"--gta4_shadow_map_base_size=128"};
+    /** No shadows for tiny objects. */
+    private static final String[] SMALL_SHADOW_CASTERS = {"--gta4_native_shadow_min_indices=300"};
     /** Launcher "Half-rate sun shadows": see gta4_native_shadow_interval. */
     static final String EXTRA_SHADOWS_HALF_RATE = "perf_shadows_half_rate";
     /** Launcher "Skip unused copies": see gta4_native_lazy_resolves. */
@@ -364,6 +370,14 @@ public class LibertyActivity extends SDLActivity {
             arguments.add("--android_perf_hint_boost="
                     + intent.getBooleanExtra(EXTRA_SPEED_BOOST, false));
         }
+        // The extra is sent only for non-Adreno GPUs.
+        if (intent.hasExtra(EXTRA_FULL_SHADOWS)
+                && !intent.getBooleanExtra(EXTRA_FULL_SHADOWS, false)) {
+            override(arguments, SMALL_SHADOW_CASTERS);
+            // A size from args.txt or the Display menu wins: the launch argument
+            // would beat both, and the menu would then save 128 over it.
+            if (!hasOwnShadowSize(arguments)) override(arguments, SMALL_SHADOW_MAP);
+        }
         // Last, so it wins over args.txt and the choices above.
         if (intent.getBooleanExtra(EXTRA_MAX_FPS, false)) {
             override(arguments, MAX_FPS_ARGUMENTS);
@@ -390,6 +404,25 @@ public class LibertyActivity extends SDLActivity {
     }
 
     /** Replaces any earlier value of each setting. */
+    /** Whether args.txt or the runtime's saved settings name a shadow map size. */
+    private boolean hasOwnShadowSize(List<String> arguments) {
+        for (String argument : arguments) {
+            if (argument.startsWith("--gta4_shadow_map_base_size=")) return true;
+        }
+        File config = new File(new File(mDataRoot, "LibertyRecomp"), "native.toml");
+        if (!config.isFile()) return false;
+        try {
+            for (String line : Files.readAllLines(config.toPath(), StandardCharsets.UTF_8)) {
+                // migrateConfig has already dropped the 128 saved by small shadows.
+                if (cleanLine(line).startsWith("gta4_shadow_map_base_size")) return true;
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "cannot read " + config, e);
+            return true;
+        }
+        return false;
+    }
+
     private static void override(java.util.List<String> arguments, String[] settings) {
         for (String setting : settings) {
             String name = setting.substring(0, setting.indexOf('=') + 1);
@@ -420,17 +453,22 @@ public class LibertyActivity extends SDLActivity {
         }
         applyEnvironmentFile(new File(dataRoot, "env.txt"));
         File argsFile = new File(dataRoot, "args.txt");
+        // The profile args.txt was last brought up to date with, see ProfileMerge.
+        File appliedFile = new File(dataRoot, "args.defaults.txt");
+        String profile = isAdrenoGpu() ? DEFAULT_ARGS : DEFAULT_ARGS_NON_ADRENO;
+        List<String> shipped = readAssetLines(profile);
         if (!argsFile.isFile()) {
             // First launch: start from the tuned handheld profile bundled in
             // the APK; the copy stays editable next to LibertyRecomp/.
             try {
-                copyAssetTree(getAssets(), isAdrenoGpu() ? DEFAULT_ARGS : DEFAULT_ARGS_NON_ADRENO,
-                        argsFile);
+                copyAssetTree(getAssets(), profile, argsFile);
+                if (shipped != null) writeAtomically(appliedFile, shipped);
             } catch (IOException e) {
                 Log.e(TAG, "writing default args failed", e);
             }
         }
         migrateArguments(argsFile);
+        applyNewDefaults(argsFile, appliedFile, shipped);
         migrateConfig(new File(new File(dataRoot, "LibertyRecomp"), "native.toml"));
         List<String> arguments = new ArrayList<>(Arrays.asList(readArguments(argsFile)));
         // The runtime's own log (warnings and errors at the default level) goes
@@ -660,6 +698,45 @@ public class LibertyActivity extends SDLActivity {
         }
     }
 
+    /** The lines of a bundled profile, or null if it cannot be read. */
+    private List<String> readAssetLines(String name) {
+        List<String> lines = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                getAssets().open(name), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) lines.add(line);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot read the bundled " + name, e);
+            return null;
+        }
+        return lines;
+    }
+
+    /**
+     * Carries this APK's new defaults into an args.txt an earlier one created,
+     * keeping the player's own edits (see ProfileMerge). The file as it was is
+     * kept in args.txt.bak.
+     */
+    private static void applyNewDefaults(File argsFile, File appliedFile, List<String> shipped) {
+        if (shipped == null || !argsFile.isFile()) return;
+        try {
+            List<String> applied = appliedFile.isFile()
+                    ? Files.readAllLines(appliedFile.toPath(), StandardCharsets.UTF_8) : null;
+            if (shipped.equals(applied)) return;
+            List<String> user = Files.readAllLines(argsFile.toPath(), StandardCharsets.UTF_8);
+            List<String> merged = ProfileMerge.merge(shipped, applied, user);
+            if (!merged.equals(user)) {
+                writeAtomically(new File(argsFile.getPath() + ".bak"), user);
+                writeAtomically(argsFile, merged);
+                Log.i(TAG, "added this version's defaults to " + argsFile);
+            }
+            // Last: after a crash in between, the merge simply runs again.
+            writeAtomically(appliedFile, shipped);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot update " + argsFile, e);
+        }
+    }
+
     /**
      * Trims a line of a settings file, including the byte-order mark some
      * editors (Windows Notepad among them) put at the start of a file.
@@ -702,6 +779,10 @@ public class LibertyActivity extends SDLActivity {
      */
     private static final String[] CONFIG_LINE_REMOVALS = {
             "gta4_output_height_cap = 720",
+            // Small shadows (launcher): the runtime saves these, and they would
+            // outlast "Full quality shadows".
+            "gta4_shadow_map_base_size = 128",
+            "gta4_native_shadow_min_indices = 300",
     };
 
     /**

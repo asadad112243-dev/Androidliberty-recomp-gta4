@@ -296,6 +296,15 @@ public class LauncherActivity extends Activity {
         oldDrawing.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_OLD_DRAWING, on).apply());
         left.addView(oldDrawing, matchWrap(dp(4)));
+        if (!LibertyActivity.isAdrenoGpu()) {
+            android.widget.CheckBox fullShadows = styledCheck("Full quality shadows",
+                    "Off (faster): blockier shadows, and none for tiny objects. A shadow "
+                            + "size picked in the Display menu is kept.",
+                    perf.getBoolean(PERF_FULL_SHADOWS, false));
+            fullShadows.setOnCheckedChangeListener((box, on) ->
+                    perf.edit().putBoolean(PERF_FULL_SHADOWS, on).apply());
+            left.addView(fullShadows, matchWrap(dp(4)));
+        }
         android.widget.CheckBox oldSound = styledCheck("Old sound decoding",
                 "Undoes the newest sound change. Use it to compare.",
                 perf.getBoolean(PERF_OLD_SOUND, false));
@@ -339,8 +348,8 @@ public class LauncherActivity extends Activity {
         left.addView(maxFps, matchWrap(dp(4)));
         if (!LibertyActivity.isAdrenoGpu()) {
             android.widget.CheckBox pinning = styledCheck("Fast-core pinning",
-                    "Holds the two busiest threads on the two fast cores. Try the game "
-                            + "with this off and on, and keep the faster one.",
+                    "Keeps the two threads that draw the game on the two fast cores. Try "
+                            + "the game with this off and on, and keep the faster one.",
                     perf.getBoolean(PERF_PINNING, false));
             pinning.setOnCheckedChangeListener((box, on) ->
                     perf.edit().putBoolean(PERF_PINNING, on).apply());
@@ -1143,6 +1152,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_NO_SCREEN_WAIT = "no_screen_wait";
     private static final String PERF_OLD_DRAWING = "old_drawing";
     private static final String PERF_OLD_SOUND = "old_sound";
+    private static final String PERF_FULL_SHADOWS = "full_shadows";
     private static final String PERF_SOUND_FAST_CORES = "sound_fast_cores";
     private static final String PERF_SHADOWS_HALF_RATE = "sun_shadows_half_rate";
     private static final String PERF_LAZY_RESOLVES = "lazy_resolves";
@@ -1352,6 +1362,10 @@ public class LauncherActivity extends Activity {
                 if (!LibertyActivity.isAdrenoGpu()) {
                     intent.putExtra(LibertyActivity.EXTRA_SOUND_FAST_CORES,
                             perf.getBoolean(PERF_SOUND_FAST_CORES, false));
+                    if (!LibertyActivity.isAdrenoGpu()) {
+                        intent.putExtra(LibertyActivity.EXTRA_FULL_SHADOWS,
+                                perf.getBoolean(PERF_FULL_SHADOWS, false));
+                    }
                 }
                 intent.putExtra(LibertyActivity.EXTRA_TINY_PICTURE,
                         perf.getBoolean(PERF_TINY, false));
