@@ -319,6 +319,29 @@ public class LauncherActivity extends Activity {
                     perf.edit().putBoolean(PERF_SOUND_FAST_CORES, on).apply());
             left.addView(soundCores, matchWrap(dp(4)));
         }
+        TextView bufferHeading = text("Sound buffer (test)", 15, R.color.picker_text);
+        bufferHeading.setTypeface(Typeface.DEFAULT_BOLD);
+        left.addView(bufferHeading, matchWrap(dp(10)));
+        RadioGroup soundBuffer = new RadioGroup(this);
+        String[] bufferLabels = {"As set in args.txt", "32 blocks", "40 blocks", "48 blocks",
+                "64 blocks (only to compare)"};
+        for (int i = 0; i < SOUND_BUFFERS.length; ++i) {
+            RadioButton choice = new RadioButton(this);
+            choice.setId(3000 + SOUND_BUFFERS[i]);
+            choice.setText(bufferLabels[i]);
+            choice.setTextColor(color(R.color.picker_text));
+            choice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            choice.setPadding(dp(6), dp(6), dp(6), dp(6));
+            choice.setBackground(focusBackground(Color.TRANSPARENT));
+            choice.setFocusable(true);
+            soundBuffer.addView(choice);
+        }
+        int savedBuffer = perf.getInt(PERF_SOUND_BUFFER, 0);
+        soundBuffer.check(3000 + (Arrays.binarySearch(SOUND_BUFFERS, savedBuffer) >= 0
+                ? savedBuffer : 0));
+        soundBuffer.setOnCheckedChangeListener((group, id) ->
+                perf.edit().putInt(PERF_SOUND_BUFFER, id - 3000).apply());
+        left.addView(soundBuffer, matchWrap(dp(4)));
         android.widget.CheckBox lazyCopies = styledCheck("Skip unused copies (test)",
                 "Skips picture copies the game has not used lately. A reflection or effect "
                         + "may show one old frame when it comes back.",
@@ -1154,6 +1177,8 @@ public class LauncherActivity extends Activity {
     private static final String PERF_OLD_SOUND = "old_sound";
     private static final String PERF_FULL_SHADOWS = "full_shadows";
     private static final String PERF_SOUND_FAST_CORES = "sound_fast_cores";
+    private static final String PERF_SOUND_BUFFER = "sound_buffer";
+    private static final int[] SOUND_BUFFERS = {0, 32, 40, 48, 64};
     private static final String PERF_SHADOWS_HALF_RATE = "sun_shadows_half_rate";
     private static final String PERF_LAZY_RESOLVES = "lazy_resolves";
     private static final String PERF_TINY = "tiny_picture";
@@ -1359,6 +1384,8 @@ public class LauncherActivity extends Activity {
                         perf.getBoolean(PERF_OLD_DRAWING, false));
                 intent.putExtra(LibertyActivity.EXTRA_OLD_SOUND,
                         perf.getBoolean(PERF_OLD_SOUND, false));
+                intent.putExtra(LibertyActivity.EXTRA_SOUND_BUFFER,
+                        perf.getInt(PERF_SOUND_BUFFER, 0));
                 if (!LibertyActivity.isAdrenoGpu()) {
                     intent.putExtra(LibertyActivity.EXTRA_SOUND_FAST_CORES,
                             perf.getBoolean(PERF_SOUND_FAST_CORES, false));

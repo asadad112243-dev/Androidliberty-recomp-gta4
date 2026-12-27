@@ -34,6 +34,7 @@ struct XMA_CONTEXT_DATA;
 struct XmaKickStats {
   std::atomic<uint64_t> kicks{0};
   std::atomic<uint64_t> ns{0};
+  std::atomic<uint64_t> longest_ns{0};
 };
 inline XmaKickStats g_xma_kick_stats;
 

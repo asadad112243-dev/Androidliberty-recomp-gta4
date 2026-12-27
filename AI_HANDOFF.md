@@ -91,3 +91,115 @@ without counters, and the build hides that warning. Record a new profile once th
   look at reflections and resolves.
 - The renderer profile's highest counters are byte-vector copies for `NativeCommand`. A high count
   is not high time; measure before touching it.
+
+## Agent 2: audio and CPU scheduling (2026-12-27)
+
+Work began on `237bd46`, then moved onto `a865847` (Agent 3, pushed during this
+work), which this file started with. No file was changed by both.
+`41099e2` (XMA decode on the calling thread, mixer log line, sound switches) and
+`237bd46` (pinning by job, smaller shadows, profile merge) had never been built
+or run on a phone.
+
+**Status: audio stutter is not fixed, and nothing here is tested on a device.**
+This change adds measurements and a queue-size switch. It changes no audio
+behaviour apart from moving a log call out of the output callback.
+
+### nice -16
+
+Implemented; not duplicated.
+
+- Audio Worker: `audio_system.cpp`, `WorkerThreadMain`
+- XMA Decoder: `xma_decoder.cpp`, `WorkerThreadMain`
+- Sound submit thread: `xboxkrnl_audio.cpp`, `RaiseSoundThreadPriority`
+
+Phone logs show `result=0`. Caveats:
+
+- Older builds logged other app threads at nice -20 on this phone, which outranks
+  -16. `bcb9920` records that lowering them to -4 changed neither FPS nor gaps.
+- With `xma_decode_inline` (default on Android since `41099e2`), decoding runs on
+  the thread that asks for it, at that thread's priority.
+
+### Baseline, from the user's logs (builds older than 41099e2)
+
+Silence = blocks played as silence because none was ready, first report left
+out. FPS is from the on-screen display and varies with the scene, so the rows are
+not a controlled comparison.
+
+| Log | Silence | Blocks queued (limit 64) | Note |
+|---|---|---|---|
+| 26 Dec 08:36 | 44% | 2 to 9 | |
+| 26 Dec 13:16 | 12% | 2 to 64 | old pinning on; about 15 FPS |
+| 26 Dec 13:49 | 44% | 2 to 7 | |
+| 27 Dec 07:12 | 62% | 1 to 4 | |
+| 27 Dec 09:16 | 61% | 0 to 4 | PGO recording build, slower |
+
+### Findings
+
+- The queue runs nearly empty during most gameplay, far below any limit from 32
+  to 64. The output is starved by the producer, so `audio_maxqframes` alone is
+  not expected to change the underrun count. It does set the delay when the queue
+  is full (64 blocks is about 340 ms; 32 about 170 ms).
+- The phone's profile sets 64 (`default_args_non_adreno.txt`), not the code
+  default of 32. Left unchanged until there are device results.
+- The Audio Worker never appears among the three busiest threads on the display.
+  **Unproven inference:** it spends most of each block waiting, not computing.
+- Pause and Resume drain and reissue the producer's credits correctly.
+
+### Changes in this commit
+
+| File | Change |
+|---|---|
+| `include/rex/audio/audio_driver.h` | `AudioOutputStats` counters |
+| `src/audio/sdl/sdl_audio_driver.cpp`, `.h` | callback only counts; adds lowest queue depth and longest gap between callbacks |
+| `src/audio/audio_system.cpp` | the audio worker logs the output line; mixer line adds late blocks, longest block, blocks submitted, longest decode request |
+| `include/rex/audio/xma/decoder.h`, `src/audio/xma_decoder.cpp` | longest decode request |
+| `LauncherActivity.java`, `LibertyActivity.java` | "Sound buffer (test)": args.txt value, 32, 40, 48, 64 |
+
+Paths without a prefix are under `glue/rexglue-sdk-main/`, except the Java files
+(`os/android/app/src/main/java/com/libertyrecomp/`). No shader, renderer, Vulkan
+or PGO profile file changed.
+
+Left in the callback: the existing `frames_mutex_` (shared with the producer),
+`SDL_PutAudioStreamData`, and error logging on failure paths.
+
+### Checks
+
+- Host syntax check: `audio_system.cpp`, `sdl_audio_driver.cpp` pass.
+  `xma_decoder.cpp` not checked on the host (FFmpeg headers missing).
+- The Android-only mixer timer block compiles on the host.
+- Java: no errors other than the generated `R` class being absent.
+- Android build: see the Actions run for this commit. It is also the first build
+  of `41099e2`, `237bd46` and `a865847`.
+
+### Device test (not done)
+
+Same save, same busy spot, same route, two minutes per run, one change per run.
+Note FPS and frame ms from the display and send the debug log.
+
+1. Default settings.
+2. "Old sound decoding" on.
+3. "Sound on fast cores" on.
+4. "Sound buffer" 32, 40, 48; 64 only to compare.
+
+Reading the two log lines:
+
+- `mixer:` CPU time close to total time: the mixer is slow to compute.
+- CPU time far below total time: it is waiting; look at the decode figures.
+- Fewer blocks submitted than mixed: some callbacks return no sound.
+- Short blocks but few of them: it is not being asked often enough.
+- `audio:` longest wait between callbacks far above the usual output buffer:
+  the output thread is being delayed.
+
+Keep a change only if silence falls and FPS in the same spot does not.
+
+### Known issues
+
+- Audio functions edited here no longer match the saved PGO profile and are
+  built without its counters. The guest mixer code is unchanged.
+- This build also carries the other untested changes in `237bd46` (shadow map
+  size, pinning rewrite) and `a865847` (one PGO profile per library). Compare settings within this APK, not against older
+  logs.
+- Old pinning gave fewer gaps but cost about a quarter of the frame rate
+  (`bcb9920`). Do not turn that back on as an audio fix.
+- Only the Audio Worker logs the output line; if it is stuck in the guest
+  callback, the line is late and covers a longer period (the seconds are shown).

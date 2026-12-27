@@ -11,10 +11,24 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
+
 #include <rex/kernel.h>
 #include <rex/memory.h>
 
 namespace rex::audio {
+
+// What the output saw since the last report. Its real-time callback only stores
+// here; the audio worker reads and logs, so the callback never logs.
+struct AudioOutputStats {
+  std::atomic<uint32_t> filled{0};
+  std::atomic<uint32_t> silent{0};  // underruns: no guest block was ready
+  std::atomic<uint32_t> queued{0};  // blocks waiting at the latest request
+  std::atomic<uint32_t> lowest_queued{UINT32_MAX};
+  std::atomic<uint64_t> longest_gap_ns{0};  // between two callbacks
+};
+inline AudioOutputStats g_audio_output_stats;
 
 class AudioDriver {
  public:

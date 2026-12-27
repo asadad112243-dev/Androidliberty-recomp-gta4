@@ -374,11 +374,14 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
       }
     }
     g_xma_kick_stats.kicks.fetch_add(1, std::memory_order_relaxed);
-    g_xma_kick_stats.ns.fetch_add(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
-                                                             kick_start)
-            .count(),
-        std::memory_order_relaxed);
+    const uint64_t kick_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now() - kick_start)
+                                 .count();
+    g_xma_kick_stats.ns.fetch_add(kick_ns, std::memory_order_relaxed);
+    uint64_t longest = g_xma_kick_stats.longest_ns.load(std::memory_order_relaxed);
+    while (kick_ns > longest && !g_xma_kick_stats.longest_ns.compare_exchange_weak(
+                                    longest, kick_ns, std::memory_order_relaxed)) {
+    }
     diagnostics::gta4_transition::Record(
         diagnostics::gta4_transition::EventSource::kXma,
         diagnostics::gta4_transition::EventType::kXmaKickComplete, 0, 0, 0,

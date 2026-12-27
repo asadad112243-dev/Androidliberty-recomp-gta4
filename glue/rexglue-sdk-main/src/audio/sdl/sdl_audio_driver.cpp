@@ -230,6 +230,7 @@ void SDLAudioDriver::Flush() {
     return;
   }
   FlushQueuedFrames();
+  last_callback_ = {};
   if (!SDL_ClearAudioStream(sdl_stream_)) {
     REXAPU_WARN("SDL_ClearAudioStream() failed: {}", SDL_GetError());
   }
@@ -285,25 +286,31 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
     REXAPU_ERROR("SDLAudioDriver::SDLCallback failed to allocate {} samples", sample_count);
     return;
   }
-  // Gaps (no guest frame ready, silence played) counted and logged every
-  // 10 s with the queue depth, so stutter reports can tell a starved guest
-  // producer from an output-side problem.
-  static uint32_t silent_fills = 0;
-  static uint32_t filled = 0;
-  static auto next_report = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  // Gaps (no guest frame ready, silence played), the queue depth and the time
+  // between callbacks, so stutter reports can tell a starved guest producer from
+  // an output-side problem. The audio worker logs them.
+  AudioOutputStats& stats = g_audio_output_stats;
+  const auto now = std::chrono::steady_clock::now();
+  if (driver->last_callback_ != std::chrono::steady_clock::time_point{}) {
+    const uint64_t gap = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             now - driver->last_callback_)
+                             .count();
+    // Only this thread raises the value; the reader only resets it.
+    if (gap > stats.longest_gap_ns.load(std::memory_order_relaxed)) {
+      stats.longest_gap_ns.store(gap, std::memory_order_relaxed);
+    }
+  }
+  driver->last_callback_ = now;
   while (additional_amount > 0) {
     static uint32_t sdl_callback_count = 0;
     std::unique_lock<std::mutex> guard(driver->frames_mutex_);
-    if (const auto now = std::chrono::steady_clock::now(); now >= next_report) {
-      if (silent_fills) {
-        REXAPU_WARN("audio: {} of {} blocks were silence (no guest frame ready), {} queued",
-                    silent_fills, silent_fills + filled, driver->frames_queued_.size());
-      }
-      silent_fills = filled = 0;
-      next_report = now + std::chrono::seconds(10);
+    const auto queued = static_cast<uint32_t>(driver->frames_queued_.size());
+    stats.queued.store(queued, std::memory_order_relaxed);
+    if (queued < stats.lowest_queued.load(std::memory_order_relaxed)) {
+      stats.lowest_queued.store(queued, std::memory_order_relaxed);
     }
     if (driver->frames_queued_.empty()) {
-      ++silent_fills;
+      stats.silent.fetch_add(1, std::memory_order_relaxed);
       if (sdl_callback_count < 10) {
         REXAPU_DEBUG("SDLCallback: no frames queued (silence)");
         sdl_callback_count++;
@@ -315,7 +322,7 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
       }
       additional_amount -= len;
     } else {
-      ++filled;
+      stats.filled.fetch_add(1, std::memory_order_relaxed);
       auto buffer = driver->frames_queued_.front();
       driver->frames_queued_.pop();
       if (REXCVAR_GET(audio_mute)) {

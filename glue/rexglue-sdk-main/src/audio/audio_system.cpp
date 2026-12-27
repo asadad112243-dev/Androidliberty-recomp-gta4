@@ -19,6 +19,8 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <atomic>
 #include <optional>
 #include <string>
 #include <rex/assert.h>
@@ -67,8 +69,42 @@ REXCVAR_DEFINE_INT32(
 
 namespace rex::audio {
 
+namespace {
+
+// Logs what the output counted, every 10 s with any silence. Runs on the audio
+// worker, between blocks: the output's own callback must not log.
+class OutputReporter {
+ public:
+  void Poll() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - start_ < std::chrono::seconds(10)) return;
+    AudioOutputStats& stats = g_audio_output_stats;
+    const uint32_t filled = stats.filled.exchange(0, std::memory_order_relaxed);
+    const uint32_t silent = stats.silent.exchange(0, std::memory_order_relaxed);
+    const uint32_t lowest = stats.lowest_queued.exchange(UINT32_MAX, std::memory_order_relaxed);
+    const uint64_t gap = stats.longest_gap_ns.exchange(0, std::memory_order_relaxed);
+    if (silent) {
+      REXAPU_WARN(
+          "audio: {} of {} blocks were silence (no guest frame ready), {} queued, lowest {}; "
+          "longest wait between output callbacks {:.0f} ms; {:.1f} s",
+          silent, silent + filled, stats.queued.load(std::memory_order_relaxed), lowest, gap / 1e6,
+          std::chrono::duration<double>(now - start_).count());
+    }
+    start_ = now;
+  }
+
+ private:
+  std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+};
+
+}  // namespace
+
 #if defined(__ANDROID__)
 namespace {
+
+// Guest blocks handed to the output, for the mixer's log line. Fewer than the
+// blocks mixed means some callbacks returned without sound.
+std::atomic<uint32_t> g_blocks_submitted{0};
 
 // Logs every 10 s how long the guest mixer takes per block, beside the output's
 // "blocks were silence" line. A block is 5.3 ms of sound. CPU time close to the
@@ -82,7 +118,11 @@ class MixerTimer {
 
   void End() {
     const int64_t now = Now(CLOCK_MONOTONIC);
-    wall_ += now - wall_start_;
+    const int64_t block = now - wall_start_;
+    wall_ += block;
+    longest_ = std::max(longest_, block);
+    // A block holds 256 samples at 48 kHz.
+    if (block > 5'333'333) ++late_;
     cpu_ += Now(CLOCK_THREAD_CPUTIME_ID) - cpu_start_;
     ++blocks_;
     const int core = sched_getcpu();
@@ -96,14 +136,18 @@ class MixerTimer {
     }
     const uint64_t kicks = g_xma_kick_stats.kicks.exchange(0, std::memory_order_relaxed);
     const uint64_t kick_ns = g_xma_kick_stats.ns.exchange(0, std::memory_order_relaxed);
+    const uint64_t longest_kick =
+        g_xma_kick_stats.longest_ns.exchange(0, std::memory_order_relaxed);
     REXAPU_WARN(
-        "mixer: {} blocks in {:.1f} s, {:.2f} ms each ({:.2f} ms on CPU); sound decoding {} "
-        "requests, {:.0f} ms in all; blocks per core:{}",
-        blocks_, (now - report_start_) / 1e9, wall_ / 1e6 / blocks_, cpu_ / 1e6 / blocks_, kicks,
-        kick_ns / 1e6, cores);
+        "mixer: {} blocks in {:.1f} s, {:.2f} ms each ({:.2f} ms on CPU), {} over 5.3 ms, longest "
+        "{:.1f} ms, {} submitted; sound decoding {} requests, {:.0f} ms in all, longest {:.1f} ms; "
+        "blocks per core:{}",
+        blocks_, (now - report_start_) / 1e9, wall_ / 1e6 / blocks_, cpu_ / 1e6 / blocks_, late_,
+        longest_ / 1e6, g_blocks_submitted.exchange(0, std::memory_order_relaxed), kicks,
+        kick_ns / 1e6, longest_kick / 1e6, cores);
     report_start_ = now;
-    wall_ = cpu_ = 0;
-    blocks_ = 0;
+    wall_ = cpu_ = longest_ = 0;
+    blocks_ = late_ = 0;
     cores_.fill(0);
   }
 
@@ -115,7 +159,8 @@ class MixerTimer {
   }
 
   int64_t wall_start_ = 0, cpu_start_ = 0, report_start_ = 0, wall_ = 0, cpu_ = 0;
-  uint32_t blocks_ = 0;
+  int64_t longest_ = 0;
+  uint32_t blocks_ = 0, late_ = 0;
   std::array<uint32_t, 16> cores_{};
 };
 
@@ -199,7 +244,9 @@ void AudioSystem::WorkerThreadMain() {
 #if defined(__ANDROID__)
   MixerTimer mixer_timer;
 #endif
+  OutputReporter output_reporter;
   while (worker_running_) {
+    output_reporter.Poll();
     diagnostics::gta4_transition::RecordSteady(
         diagnostics::gta4_transition::EventSource::kAudio,
         diagnostics::gta4_transition::EventType::kAudioWaitBegin);
@@ -433,6 +480,9 @@ void AudioSystem::SubmitFrame(size_t index, uint32_t samples_ptr) {
       diagnostics::gta4_transition::EventType::kAudioSubmit, 0, 0, 0,
       diagnostics::gta4_transition::kFlagBefore, index, samples_ptr);
   driver->SubmitFrame(samples_ptr);
+#if defined(__ANDROID__)
+  g_blocks_submitted.fetch_add(1, std::memory_order_relaxed);
+#endif
 }
 
 void AudioSystem::UnregisterClient(size_t index) {

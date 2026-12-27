@@ -111,6 +111,8 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_SOUND_FAST_CORES = "perf_sound_fast_cores";
     private static final String[] OLD_SOUND_ARGUMENTS = {"--xma_decode_inline=false"};
     private static final String[] SOUND_FAST_CORES_ARGUMENTS = {"--gta4_audio_big_cores=true"};
+    /** Launcher "Sound buffer": audio_maxqframes for this run, 0 keeps args.txt's value. */
+    static final String EXTRA_SOUND_BUFFER = "perf_sound_buffer";
     /** Launcher "Full quality shadows" (non-Adreno only): off uses the small shadows below. */
     static final String EXTRA_FULL_SHADOWS = "perf_full_shadows";
     /** A quarter of the shadow map's pixels; only while the player has not picked a size. */
@@ -400,6 +402,10 @@ public class LibertyActivity extends SDLActivity {
         }
         if (intent.getBooleanExtra(EXTRA_SOUND_FAST_CORES, false)) {
             override(arguments, SOUND_FAST_CORES_ARGUMENTS);
+        }
+        int soundBuffer = intent.getIntExtra(EXTRA_SOUND_BUFFER, 0);
+        if (soundBuffer > 0 && soundBuffer <= 64) {
+            override(arguments, new String[] {"--audio_maxqframes=" + soundBuffer});
         }
     }
 
