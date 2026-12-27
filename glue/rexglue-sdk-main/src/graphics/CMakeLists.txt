@@ -354,18 +354,19 @@ if(REXGLUE_USE_VULKAN)
             set_property(TARGET rexgpu-gta4-native APPEND PROPERTY LINK_DEPENDS "${_renderer_symbol_order}")
         endif()
     endif()
-    # Same switch as libmain (gta4-recomp/CMakeLists.txt): "generate" records
-    # files/pgo/rexgpu-*.profraw, a .profdata path optimizes with it.
+    # "generate" (the same switch as libmain) records files/pgo/rexgpu-*.profraw.
+    # To optimize, LIBERTY_ANDROID_PGO_RENDERER names a .profdata of those
+    # counters alone: libmain's profile is a different file.
     if(ANDROID AND LIBERTY_ANDROID_PGO)
         target_sources(rexgpu-gta4-native PRIVATE gta4_native/android_pgo_dump.cpp)
         if(LIBERTY_ANDROID_PGO STREQUAL "generate")
             target_compile_options(rexgpu-gta4-native PRIVATE -fprofile-generate)
             target_link_options(rexgpu-gta4-native PRIVATE -fprofile-generate)
             target_compile_definitions(rexgpu-gta4-native PRIVATE LIBERTY_PGO_GENERATE=1)
-        else()
-            target_compile_options(rexgpu-gta4-native PRIVATE "-fprofile-use=${LIBERTY_ANDROID_PGO}"
+        elseif(LIBERTY_ANDROID_PGO_RENDERER)
+            target_compile_options(rexgpu-gta4-native PRIVATE "-fprofile-use=${LIBERTY_ANDROID_PGO_RENDERER}"
                 -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
-            target_link_options(rexgpu-gta4-native PRIVATE "-fprofile-use=${LIBERTY_ANDROID_PGO}")
+            target_link_options(rexgpu-gta4-native PRIVATE "-fprofile-use=${LIBERTY_ANDROID_PGO_RENDERER}")
         endif()
     endif()
     include("${LIBERTY_RECOMP_WORKSPACE_ROOT}/tools/vulkan/VulkanShaderArchive.cmake")

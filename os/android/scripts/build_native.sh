@@ -20,12 +20,17 @@ python "$APP_DIR/scripts/materialize_symlinks.py"
 CPU_FLAGS="-march=armv8.2-a -fno-emulated-tls"
 
 # Profile-guided optimisation of libmain and the renderer (docs/android/PGO.md).
-# LIBERTY_PGO_GENERATE=1 builds the recording APK. Otherwise any profiles saved
-# from the phone into os/android/pgo/*.zip are merged and used.
-PGO=""
+# LIBERTY_PGO_GENERATE=1 builds the recording APK. Otherwise the profiles saved
+# from the phone into os/android/pgo/*.zip are used, unless LIBERTY_PGO_USE=0.
+#
+# Each library gets only its own counters. Merged together, the renderer's far
+# larger counts set the hot and cold thresholds for libmain as well, and shared
+# inline functions get one library's counts added to the other's.
+PGO=""          # libmain
+PGO_RENDERER="" # librexgpu-gta4-native
 if [ "${LIBERTY_PGO_GENERATE:-0}" = "1" ]; then
   PGO=generate
-elif compgen -G "$APP_DIR/pgo/*.zip" > /dev/null; then
+elif [ "${LIBERTY_PGO_USE:-1}" != "0" ] && compgen -G "$APP_DIR/pgo/*.zip" > /dev/null; then
   PGO_WORK="$REPO/out/pgo"
   rm -rf "$PGO_WORK"
   mkdir -p "$PGO_WORK/raw"
@@ -33,19 +38,27 @@ elif compgen -G "$APP_DIR/pgo/*.zip" > /dev/null; then
     python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
       "$(cygpath -m "$zip")" "$(cygpath -m "$PGO_WORK/raw/$(basename "$zip" .zip)")"
   done
-  RAW=()
-  while IFS= read -r file; do RAW+=("$(cygpath -m "$file")"); done \
-    < <(find "$PGO_WORK/raw" -name '*.profraw')
-  [ "${#RAW[@]}" -gt 0 ] || { echo "!! os/android/pgo has no .profraw files"; exit 1; }
   # Named after its content, so a new profile rebuilds what it affects.
-  PGO="$(cygpath -m "$PGO_WORK/merged-$(cat "$APP_DIR"/pgo/*.zip | sha256sum | cut -c1-12).profdata")"
-  "$NDK_BIN/llvm-profdata" merge -o "$PGO" "${RAW[@]}"
+  STAMP="$(cat "$APP_DIR"/pgo/*.zip | sha256sum | cut -c1-12)"
+  # merge_profile <file name prefix>: prints the merged .profdata's path.
+  merge_profile() {
+    local raw=() file out
+    while IFS= read -r file; do raw+=("$(cygpath -m "$file")"); done \
+      < <(find "$PGO_WORK/raw" -name "$1-*.profraw")
+    [ "${#raw[@]}" -gt 0 ] || { echo "!! os/android/pgo has no $1-*.profraw" >&2; return 1; }
+    out="$(cygpath -m "$PGO_WORK/$1-$STAMP.profdata")"
+    "$NDK_BIN/llvm-profdata" merge -o "$out" "${raw[@]}" || return 1
+    echo "$out"
+  }
+  PGO="$(merge_profile libmain)"
+  PGO_RENDERER="$(merge_profile rexgpu)"
 fi
-echo "== PGO: ${PGO:-off}"
+echo "== PGO: libmain ${PGO:-off}, renderer ${PGO_RENDERER:-${PGO:-off}}"
 CACHED_PGO="$(sed -n 's/^LIBERTY_ANDROID_PGO:[A-Z]*=//p' "$BUILD_DIR/CMakeCache.txt" 2>/dev/null || true)"
+CACHED_PGO_RENDERER="$(sed -n 's/^LIBERTY_ANDROID_PGO_RENDERER:[A-Z]*=//p' "$BUILD_DIR/CMakeCache.txt" 2>/dev/null || true)"
 
 if [ ! -f "$BUILD_DIR/build.ninja" ] || ! grep -q -- "-fno-emulated-tls" "$BUILD_DIR/CMakeCache.txt" \
-    || [ "$CACHED_PGO" != "$PGO" ]; then
+    || [ "$CACHED_PGO" != "$PGO" ] || [ "$CACHED_PGO_RENDERER" != "$PGO_RENDERER" ]; then
   echo "== configuring $BUILD_TYPE in $BUILD_DIR"
   cmake -S "$REPO" -B "$BUILD_DIR" -G Ninja \
     -DCMAKE_C_FLAGS="$CPU_FLAGS" \
@@ -58,6 +71,7 @@ if [ ! -f "$BUILD_DIR/build.ninja" ] || ! grep -q -- "-fno-emulated-tls" "$BUILD
     -DLIBERTY_RECOMP_TARGET_PLATFORM=android \
     -DLIBERTY_RECOMP_ANDROID_RUNTIME_ASSETS=ON \
     -DLIBERTY_ANDROID_PGO="$PGO" \
+    -DLIBERTY_ANDROID_PGO_RENDERER="$PGO_RENDERER" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DREXGLUE_ENABLE_TRACY=OFF \
