@@ -7566,27 +7566,24 @@ void Gta4NativeGraphicsSystem::UpdateDynamicDrawDistance() {
 }
 
 void Gta4NativeGraphicsSystem::ApplyFpsGuardLevel(uint32_t level) {
-  struct Step {
-    const char* water;
-    const char* environment;
-    const char* shadows;
-  };
-  static constexpr Step kSteps[] = {
-      // The water reflection stays per frame: a stale one is visible at once.
-      // Shorter shadow ranges break vehicle and ped shadows, so the guard no
-      // longer touches them; only the environment reflection rate remains.
-      {"1", "1", "1.0"},  // full quality
-      {"1", "2", "1.0"},  // environment reflection every other frame
-      {"1", "2", "1.0"},
-      {"1", "2", "1.0"},
-  };
-  const Step& step = kSteps[std::min<uint32_t>(level, 3)];
-  rex::cvar::SetFlagByName("gta4_native_water_reflection_interval", step.water);
-  rex::cvar::SetFlagByName("gta4_native_environment_reflection_interval", step.environment);
-  rex::cvar::SetFlagByName("gta4_shadow_distance_guard_factor", step.shadows);
+  // The guard's only step is the environment (vehicle) reflection every other
+  // frame. It builds on the player's choice and never raises it: off (0) and
+  // every 2nd or later frame stay as they are. The water reflection is left
+  // alone (a stale one is visible at once), and so are shadow ranges (shorter
+  // ones break vehicle and ped shadows).
+  const uint32_t current = REXCVAR_GET(gta4_native_environment_reflection_interval);
+  // Anything other than what the guard last wrote is the player's setting.
+  if (current != fps_guard_environment_written_) fps_guard_environment_base_ = current;
+  const uint32_t interval =
+      level && fps_guard_environment_base_ == 1 ? 2u : fps_guard_environment_base_;
+  rex::cvar::SetFlagByName("gta4_native_environment_reflection_interval",
+                           std::to_string(interval));
+  rex::cvar::SetFlagByName("gta4_shadow_distance_guard_factor", "1.0");
+  fps_guard_environment_written_ = interval;
   fps_guard_applied_level_ = level;
 #if REX_PLATFORM_ANDROID
-  __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "fps-guard: level %u", level);
+  __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                      "fps-guard: level %u, environment reflection interval %u", level, interval);
 #endif
 }
 
@@ -7614,6 +7611,13 @@ void Gta4NativeGraphicsSystem::UpdateFpsGuard(double interval_ms, uint64_t now, 
   // A disabled guard leaves the reflection intervals to the user's settings:
   // applying its level 0 at start reset them to every frame.
   if (!maximum && (fps_guard_applied_level_ == UINT32_MAX || fps_guard_applied_level_ == 0)) {
+#if REX_PLATFORM_ANDROID
+    // Say so once: a silent guard looks the same as a broken one in a log.
+    if (!fps_guard_off_logged_) {
+      fps_guard_off_logged_ = true;
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "fps-guard: off (gta4_fps_guard=0)");
+    }
+#endif
     return;
   }
   uint32_t level = std::min(fps_guard_level_, maximum);

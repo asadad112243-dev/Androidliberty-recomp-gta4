@@ -348,12 +348,6 @@ public class LibertyActivity extends SDLActivity {
         }
         arguments.add("--gta4_native_water_reflection_interval=" + water);
         arguments.add("--gta4_native_environment_reflection_interval=" + environment);
-        // The FPS guard sets both reflection intervals itself, which would undo
-        // the launcher's choice.
-        if (water != 1 || environment != 1) {
-            arguments.removeIf(a -> a.startsWith("--gta4_fps_guard="));
-            arguments.add("--gta4_fps_guard=0");
-        }
         if (intent.hasExtra(EXTRA_PINNING)) {
             arguments.removeIf(a -> a.startsWith("--gta4_thread_pinning="));
             arguments.add("--gta4_thread_pinning="
