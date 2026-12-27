@@ -46,6 +46,29 @@ bool ReuseNativeLightingAttachments(const Target& active, Target& setup) {
   return true;
 }
 
+// A color draw that tests neither depth nor stencil asks for no depth buffer,
+// which on its own would end the open scope (a tile store and reload on a tile
+// GPU) and end it again for the next depth-tested draw. When only the depth
+// binding differs, keep it attached: the draw's pipeline has both tests off, so
+// it cannot read or write it. The caller must check that the tests are off.
+template <typename Target>
+bool KeepNativeDepthAttached(const Target& active, Target& draw) {
+  if (!active.depth_stencil_attachment_active || draw.depth_stencil_attachment_active ||
+      !draw.color_attachment_mask || active.color_attachment_mask != draw.color_attachment_mask ||
+      active.color_views != draw.color_views || active.color_formats != draw.color_formats ||
+      active.samples != draw.samples || active.guest_samples != draw.guest_samples ||
+      active.width != draw.width || active.height != draw.height ||
+      active.logical_width != draw.logical_width || active.logical_height != draw.logical_height ||
+      active.uses_presenter || draw.uses_presenter || active.is_reflection || draw.is_reflection) {
+    return false;
+  }
+  draw.depth_surface = active.depth_surface;
+  draw.depth_view = active.depth_view;
+  draw.depth_format = active.depth_format;
+  draw.depth_stencil_attachment_active = true;
+  return true;
+}
+
 // Calculated from guest state before images are allocated. Inactive bound
 // descriptors cannot constrain dimensions, sample count, or target families.
 struct NativeAttachmentUsage {

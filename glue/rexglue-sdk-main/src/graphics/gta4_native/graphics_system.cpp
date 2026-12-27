@@ -371,6 +371,15 @@ REXCVAR_DEFINE_BOOL(gta4_native_lazy_resolves, false, "GTA IV/Graphics/Native Re
                     "Skip resolves into textures that no draw, post-processing pass, present or "
                     "CPU readback has used for 120 frames; the first use in a later frame sees "
                     "one stale frame");
+#if defined(__ANDROID__)
+constexpr bool kKeepDepthAttachedDefault = true;
+#else
+constexpr bool kKeepDepthAttachedDefault = false;
+#endif
+REXCVAR_DEFINE_BOOL(gta4_native_keep_depth_attached, kKeepDepthAttachedDefault,
+                    "GTA IV/Graphics/Native Renderer",
+                    "Keep the depth buffer attached across color draws that test neither depth "
+                    "nor stencil, instead of ending the render pass to detach it");
 REXCVAR_DEFINE_BOOL(gta4_native_keep_draw_state, true, "GTA IV/Graphics/Native Renderer",
                     "Keep the cached pipeline, descriptor and dynamic state across clears and "
                     "phase markers, which bind nothing");
@@ -802,6 +811,7 @@ std::atomic<uint64_t> g_shadow_draws_culled{0};
 
 std::atomic<uint64_t> g_lazy_resolves_skipped{0};
 std::atomic<uint64_t> g_shadow_commands_skipped{0};
+std::atomic<uint64_t> g_depth_kept_attached{0};
 // Surface materializations by trigger (draw, clear, resolve clear, other) and
 // the ones skipped because a full clear replaces the content anyway.
 std::array<std::atomic<uint64_t>, 4> g_materializations{};
@@ -7245,7 +7255,7 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
               __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                                   "skips/frame: invisible-draws=%.1f repeated-clears=%.1f "
                                   "water-reflection=%.2f water-culled=%.1f shadow-culled=%.1f "
-                                  "lazy-resolves=%.1f shadow-reused=%.1f "
+                                  "lazy-resolves=%.1f shadow-reused=%.1f depth-kept=%.1f "
                                   "kept-state=%.1f "
                                   "resolve-swaps=%.1f/%.1f present-from-surface=%.2f "
                                   "materialize draw/clear/rclear/other=%.1f/%.1f/%.1f/%.1f skipped=%.1f "
@@ -7258,6 +7268,7 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
 
                                   g_lazy_resolves_skipped.exchange(0) / 120.0,
                                   g_shadow_commands_skipped.exchange(0) / 120.0,
+                                  g_depth_kept_attached.exchange(0) / 120.0,
                                   g_draw_state_kept.exchange(0) / 120.0,
                                   g_resolve_swaps_fast.exchange(0) / 120.0,
                                   g_resolve_swaps_planned.exchange(0) / 120.0,
@@ -31539,6 +31550,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     if (!resolved_again) RecordResolve(command_buffer, *deferred_frontbuffer_resolve_, submitted_frame);
     deferred_frontbuffer_resolve_.reset();
   }
+  const bool keep_depth_attached = REXCVAR_GET(gta4_native_keep_depth_attached);
   size_t merged_up_until = 0;
   std::vector<const NativeCommand*> up_run;
   // The recorder's time goes mostly to first touches of the ~3 KB commands
@@ -35062,6 +35074,14 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     if (command.temporal_scene_binding && !temporal_resolved_ && temporal_active_) {
       if (rendering) { end_rendering(__LINE__); rendering = false; }
       if (!ResolveTemporalScene(command_buffer, command, target, resources)) return false;
+    }
+    if (keep_depth_attached && rendering && draw_command &&
+        !command.fixed_function_state.depth_enable &&
+        !command.fixed_function_state.stencil_enable && !diagnostic_frame &&
+        !legacy_diagnostics && !diagnostic_variants_enabled && !force_content_probe &&
+        !fire_images_ && !PhoneTraceConfig().enabled && !postfx_scheduler.scene_capture_pending() &&
+        KeepNativeDepthAttached(active_target, target)) {
+      g_depth_kept_attached.fetch_add(1, std::memory_order_relaxed);
     }
     if (!rendering || !targets_equal(active_target, target)) {
       if (rendering) {

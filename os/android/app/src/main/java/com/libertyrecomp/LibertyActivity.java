@@ -111,7 +111,8 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_LAZY_RESOLVES = "perf_lazy_resolves";
     private static final String[] LAZY_RESOLVES_ARGUMENTS = {"--gta4_native_lazy_resolves=true"};
     private static final String[] OLD_DRAWING_ARGUMENTS = {
-            "--present_record_ahead=false", "--gta4_dxt_decode_helpers=0"};
+            "--present_record_ahead=false", "--gta4_dxt_decode_helpers=0",
+            "--gta4_native_keep_depth_attached=false"};
     /** Launcher "360p picture". */
     static final String EXTRA_TINY_PICTURE = "perf_tiny_picture";
     private static final String[] NO_SCREEN_WAIT_ARGUMENTS = {
