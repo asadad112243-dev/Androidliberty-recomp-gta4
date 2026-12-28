@@ -300,5 +300,17 @@ threads. The edited functions lose their PGO counts if they are in a profiled li
 - FPS drop at home (screenshot at 10:02, after the last log ended): 18.7 FPS, frame 53 ms, GPU
   44 ms. In the logs GPU temperature was at most 49 C and thermal headroom at most 0.56, so heat is
   not indicated. The cause of the drop is not known.
-- Possible next step (not done): time the 1066x480 work by render phase, behind the existing
-  "GPU time report" switch, and record the active launch arguments in the log.
+- Next step (done in the following commit, not tested on the phone): see below.
+
+### GPU time by kind of work (2026-12-28, not tested on the phone)
+
+- With "GPU time report" on, a `gpu-work:` line now follows `gpu-passes:`. It splits the picture
+  size that took the most time into: gbuffer, lights-to-screen, light-setup, light-draw, radar,
+  postfx (render phases of the game), unmarked (draws outside any phase) and copies (copy and
+  helper passes), with passes and draws per frame.
+- A pass is named after the phase of most of its draws, and copy work between passes is counted
+  with the pass before it. Read the numbers as approximate (tile-based GPU).
+- With "Play (Debug Log)", a `launch-args:` line records the game settings in use (not the ones
+  saved in native.toml by the Display menu).
+- Files: `graphics_system.cpp` (HudPassTimer), `LibertyActivity.java` (logSettings). The APK
+  signing setup was not changed. Timer logic checked on a PC with stand-ins for Vulkan.

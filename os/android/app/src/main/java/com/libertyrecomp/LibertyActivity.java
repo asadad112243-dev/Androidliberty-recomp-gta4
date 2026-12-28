@@ -430,7 +430,6 @@ public class LibertyActivity extends SDLActivity {
         }
     }
 
-    /** Replaces any earlier value of each setting. */
     /** Whether args.txt or the runtime's saved settings name a shadow map size. */
     private boolean hasOwnShadowSize(List<String> arguments) {
         for (String argument : arguments) {
@@ -450,6 +449,23 @@ public class LibertyActivity extends SDLActivity {
         return false;
     }
 
+    /** Puts the game settings in use into the debug log, so test runs can be told apart. */
+    private static void logSettings(List<String> arguments) {
+        StringBuilder line = new StringBuilder("launch-args:");
+        for (String argument : arguments) {
+            // Settings only: other arguments may carry paths of the user's files.
+            if (argument.startsWith("--gta4_") || argument.startsWith("--audio_")
+                    || argument.startsWith("--android_")) {
+                line.append(' ').append(argument);
+            }
+        }
+        // logcat cuts long lines.
+        for (int from = 0; from < line.length(); from += 3000) {
+            Log.w(TAG, line.substring(from, Math.min(line.length(), from + 3000)));
+        }
+    }
+
+    /** Replaces any earlier value of each setting. */
     private static void override(java.util.List<String> arguments, String[] settings) {
         for (String setting : settings) {
             String name = setting.substring(0, setting.indexOf('=') + 1);
@@ -545,6 +561,7 @@ public class LibertyActivity extends SDLActivity {
                 Log.w(TAG, "bad " + argument);
             }
         }
+        if (mDebugLog) logSettings(arguments);
         for (int i = arguments.size() - 1; i >= 0; --i) {
             String argument = arguments.get(i);
             if (!argument.startsWith(DISPLAY_HZ_ARGUMENT)) continue;

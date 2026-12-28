@@ -795,12 +795,18 @@ HudGpuTimer g_hud_gpu_timer;
 // goes in front of every rendering scope, and the time up to the next one is
 // counted for that scope's size. A tile-based GPU overlaps passes, so read it as
 // approximate. Recorder thread only; shares g_hud_gpu_timer's queue and clock.
+// The same time is also split by kind of work: a frame pass is named after the
+// render phase of most of its draws, every other pass is a copy or helper.
 struct HudPassTimer {
   static constexpr uint32_t kSlots = NativeFrameContextRing::kSlotCount;
   static constexpr uint32_t kStamps = 512;  // per frame
+  // 0 = copies and helper passes, then 1 + RenderPhase.
+  static constexpr uint32_t kWorks = 8;
+  static_assert(1 + uint32_t(RenderPhase::kCompositePostFx) == kWorks - 1);
   struct Total {
     uint64_t ns = 0;
     uint32_t passes = 0;
+    uint64_t draws = 0;
   };
 
   VkDevice device = VK_NULL_HANDLE;
@@ -811,7 +817,11 @@ struct HudPassTimer {
   uint32_t count[kSlots] = {};
   bool complete[kSlots] = {};
   std::array<std::array<uint32_t, kStamps>, kSlots> size{};  // width << 16 | height
+  std::array<std::array<uint8_t, kStamps>, kSlots> work{};
+  std::array<std::array<uint16_t, kStamps>, kSlots> draws{};
+  uint32_t pending[kWorks] = {};  // draws of the open pass, by kind
   std::map<uint32_t, Total> totals;
+  std::map<uint64_t, Total> work_totals;  // size << 8 | work
   uint32_t frames = 0, cut = 0;
   uint64_t reported = 0;
 
@@ -841,10 +851,15 @@ struct HudPassTimer {
                                     (passes + 1) * sizeof(uint64_t), stamps.data(),
                                     sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
         for (uint32_t i = 0; i < passes; ++i) {
+          const uint64_t ns = uint64_t(double((stamps[i + 1] - stamps[i]) & g_hud_gpu_timer.mask) *
+                                       g_hud_gpu_timer.period_ns);
           Total& total = totals[size[slot][i]];
-          total.ns += uint64_t(double((stamps[i + 1] - stamps[i]) & g_hud_gpu_timer.mask) *
-                               g_hud_gpu_timer.period_ns);
+          total.ns += ns;
           ++total.passes;
+          Total& kind = work_totals[uint64_t(size[slot][i]) << 8 | work[slot][i]];
+          kind.ns += ns;
+          ++kind.passes;
+          kind.draws += draws[slot][i];
         }
         ++frames;
       }
@@ -854,22 +869,45 @@ struct HudPassTimer {
     count[slot] = 0;
     dfn.vkCmdResetQueryPool(command_buffer, pool, slot * kStamps, kStamps);
     recording = command_buffer;
-    Mark(command_buffer, 0);  // the work before the first pass
+    std::fill(std::begin(pending), std::end(pending), 0u);
+    Mark(command_buffer, 0, 0);  // the work before the first pass
   }
 
-  void Mark(VkCommandBuffer command_buffer, uint32_t pass) {
+  void Draw(VkCommandBuffer command_buffer, uint32_t kind) {
+    if (recording && command_buffer == recording && kind < kWorks) ++pending[kind];
+  }
+
+  // Names the open pass after the kind most of its draws had.
+  void Settle() {
+    uint32_t best = 0, all = 0;
+    for (uint32_t kind = 0; kind < kWorks; ++kind) {
+      all += pending[kind];
+      if (pending[kind] > pending[best]) best = kind;
+    }
+    if (all && count[slot]) {
+      work[slot][count[slot] - 1] = uint8_t(best);
+      draws[slot][count[slot] - 1] = uint16_t(std::min<uint32_t>(all, UINT16_MAX));
+    }
+    std::fill(std::begin(pending), std::end(pending), 0u);
+  }
+
+  void Mark(VkCommandBuffer command_buffer, uint32_t pass, uint32_t kind) {
     if (!recording || command_buffer != recording) return;
+    Settle();
     if (count[slot] >= kStamps - 1) {  // the last stamp is End's
       ++cut;
       return;
     }
     write_timestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool,
                     slot * kStamps + count[slot]);
+    work[slot][count[slot]] = uint8_t(kind < kWorks ? kind : 0);
+    draws[slot][count[slot]] = 0;
     size[slot][count[slot]++] = pass;
   }
 
   void End(VkCommandBuffer command_buffer) {
     if (!recording || command_buffer != recording) return;
+    Settle();
     write_timestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool,
                     slot * kStamps + count[slot]);
     complete[slot] = true;
@@ -905,19 +943,56 @@ struct HudPassTimer {
     line += fmt::format(" | other {:.1f} ms", double(rest) / frames / 1e6);
     if (cut) line += fmt::format(" | {} passes not timed", cut);
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "%s", line.c_str());
+    ReportWork(sorted);
     totals.clear();
+    work_totals.clear();
     frames = cut = 0;
     reported = now;
+  }
+
+  // The picture size that took the most time, split by kind of work.
+  void ReportWork(const std::vector<std::pair<uint32_t, Total>>& sizes) {
+    static constexpr const char* kNames[kWorks] = {
+        "copies",     "unmarked", "gbuffer", "lights-to-screen", "light-setup",
+        "light-draw", "radar",    "postfx"};
+    uint32_t main_size = 0;
+    for (const auto& entry : sizes) {
+      if (entry.first) {
+        main_size = entry.first;
+        break;
+      }
+    }
+    if (!main_size) return;
+    std::vector<std::pair<uint32_t, Total>> kinds;
+    for (const auto& [key, total] : work_totals) {
+      if (key >> 8 == main_size) kinds.emplace_back(uint32_t(key & 0xFF), total);
+    }
+    std::sort(kinds.begin(), kinds.end(),
+              [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
+    std::string line = fmt::format("gpu-work: {}x{}:", main_size >> 16, main_size & 0xFFFF);
+    for (const auto& [kind, total] : kinds) {
+      line += fmt::format(" | {} {:.1f} ms in {:.1f} passes, {:.0f} draws", kNames[kind],
+                          double(total.ns) / frames / 1e6, double(total.passes) / frames,
+                          double(total.draws) / frames);
+    }
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "%s", line.c_str());
   }
 };
 HudPassTimer g_hud_pass_timer;
 
-void HudPassMark(VkCommandBuffer command_buffer, const VkRenderingInfo& rendering) {
-  g_hud_pass_timer.Mark(command_buffer, rendering.renderArea.extent.width << 16 |
-                                            (rendering.renderArea.extent.height & 0xFFFF));
+void HudPassMark(VkCommandBuffer command_buffer, const VkRenderingInfo& rendering,
+                 uint32_t kind = 0) {
+  g_hud_pass_timer.Mark(command_buffer,
+                        rendering.renderArea.extent.width << 16 |
+                            (rendering.renderArea.extent.height & 0xFFFF),
+                        kind);
+}
+void HudPassDraw(VkCommandBuffer command_buffer, RenderPhase phase) {
+  g_hud_pass_timer.Draw(command_buffer, 1 + uint32_t(phase));
 }
 #else
-void HudPassMark(VkCommandBuffer, const VkRenderingInfo&) {}
+void HudPassMark(VkCommandBuffer, const VkRenderingInfo&, uint32_t = 0) {}
+void HudPassDraw(VkCommandBuffer, RenderPhase) {}
 #endif
 
 // Draws whose constants came from the worker ring, and those that did not.
@@ -35530,7 +35605,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         ++g_light_reuse_failures[16 + key];
       }
       gpu_labels::BeginSceneScope(vulkan_provider->vulkan_device(), command_buffer, rendering_info, native_gpu_scope_summary_, submitted_frame, uint32_t(command_index));
-      HudPassMark(command_buffer, rendering_info);
+      HudPassMark(command_buffer, rendering_info, 1 + uint32_t(command.render_phase));
       profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
       // A load-op clear is itself a complete attachment write. Record it
       // immediately so a later scope break in the same reflection capture may
@@ -35610,7 +35685,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         depth_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         stencil_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         gpu_labels::BeginSceneScope(vulkan_provider->vulkan_device(), command_buffer, rendering_info, native_gpu_scope_summary_, submitted_frame, uint32_t(command_index));
-        HudPassMark(command_buffer, rendering_info);
+        HudPassMark(command_buffer, rendering_info, 1 + uint32_t(command.render_phase));
         profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
       }
       rendering = true;
@@ -36447,6 +36522,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     }
     const uint32_t fire_query = BeginFireQuery(command_buffer, command, translucent_query_index);
     bool command_recorded = false;
+    if (draw_command && rendering) HudPassDraw(command_buffer, command.render_phase);
     if (!semantic_lineage_ready) {
       trace_deferred_light_draw(false);
       TraceNativeRendererEvent("draw-rejected", "reason=lighting-aspect-lineage");
