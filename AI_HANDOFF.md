@@ -368,3 +368,22 @@ pass-end lines L32660/L35250), so the split by kind of work is still not measure
 - "GPU time report" now also sets `gta4_native_resolve_kind_report=true` (`resolve-kinds:` lines:
   operation, size, formats, samples and the reason bits for the shader path).
 - Files: `LauncherActivity.java`, `LibertyActivity.java`. Signing setup unchanged.
+
+### First phone result of the wait log, and the helper thread (2026-12-28)
+
+- Log `liberty-debug-20261228-150854` (fast sound cores, new decoding, 800x360, full sun
+  shadows, 110 s of play): 1.0-1.1% of sound blocks silent (about 5% before; a short run
+  with other settings, so not a controlled comparison). About 19 FPS.
+- A gameplay mixer block takes about 5.05 ms: 0.10 on CPU, about 0.33 waiting for a core,
+  the rest asleep. Almost all of it is one wait, at `82191178`, ended by the game's helper
+  sound thread (guest start `821909D0`, nice -20): signal after 4.3-5.0 ms, the mixer runs
+  0.3-0.5 ms later. No voice lock, critical section, spin lock, sleep or XMA wait showed on
+  the mixer thread, so the earlier voice lock suspicion was wrong.
+- So the next question is what the helper does in those milliseconds. Added (log only, **not
+  built, not run on the phone**): `helper:`, `helper-wait:` and `helper-wait N:` lines, the
+  same report as the mixer's, for one round of the helper (from waking to going back to its
+  idle wait, return address `82190A28`), plus how long after the signal it ran.
+  High "on CPU" means the game's own voice mixing (`sub_82191228` and below) is the cost;
+  high "waiting for a free core" means contention; otherwise the wait lines name it.
+- Checked with a syntax check of the Android paths and a fake mixer/helper pair on a PC
+  (address and thread sanitizers; the one reported leak is the intentionally kept timer).

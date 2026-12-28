@@ -116,14 +116,16 @@ std::atomic<uint32_t> g_blocks_submitted{0};
 // the "mixer-wait" lines say on what (see wait_trace.h).
 class MixerTimer {
  public:
+  explicit MixerTimer(bool helper = false) : helper_(helper) {}
+
   ~MixerTimer() {
     if (schedstat_ >= 0) close(schedstat_);
   }
 
-  // On the mixer thread, before the first block.
-  void Attach(const PPCContext* context, const uint8_t* guest_memory) {
-    waits_.guest_lr = &context->lr;
-    waits_.guest_sp = &context->r1.u64;
+  // On the measured thread, before the first block.
+  void Attach(const uint64_t* guest_lr, const uint64_t* guest_sp, const uint8_t* guest_memory) {
+    waits_.guest_lr = guest_lr;
+    waits_.guest_sp = guest_sp;
     waits_.guest_memory = guest_memory;
     char path[64];
     std::snprintf(path, sizeof(path), "/proc/self/task/%d/schedstat", int(gettid()));
@@ -131,10 +133,28 @@ class MixerTimer {
     wait_trace::g_enabled.store(true, std::memory_order_relaxed);
   }
 
+  // Helper only: a block is a round between two idle waits.
+  void AttachHelper(uint32_t idle) {
+    waits_.idle = idle;
+    waits_.owner = this;
+    waits_.round = [](void* owner, bool begin, int64_t woke) {
+      auto* timer = static_cast<MixerTimer*>(owner);
+      if (!begin) return timer->End();
+      if (woke >= 0) {
+        timer->woke_ += woke;
+        ++timer->wakes_;
+      }
+      timer->Begin();
+    };
+    wait_trace::t_recorder = &waits_;  // so that its first idle wait is seen
+  }
+
   void Begin() {
+    running_ = true;
     queued_start_ = QueuedTime();
     getrusage(RUSAGE_THREAD, &usage_start_);
-    waits_.stack_top = uint32_t(*waits_.guest_sp);
+    // The helper is measured from inside its own guest frame.
+    waits_.stack_top = uint32_t(*waits_.guest_sp) + (helper_ ? 16 : 0);
     waits_.depth = 0;
     wait_trace::t_recorder = &waits_;
     wall_start_ = Now(CLOCK_MONOTONIC);
@@ -142,8 +162,11 @@ class MixerTimer {
   }
 
   void End() {
+    if (!running_) return;
+    running_ = false;
     const int64_t now = Now(CLOCK_MONOTONIC);
-    wait_trace::t_recorder = nullptr;
+    // The helper stays traced, to see who ends its idle wait.
+    if (!helper_) wait_trace::t_recorder = nullptr;
     queued_ += QueuedTime() - queued_start_;
     rusage usage{};
     getrusage(RUSAGE_THREAD, &usage);
@@ -165,17 +188,25 @@ class MixerTimer {
     for (size_t i = 0; i < cores_.size(); ++i) {
       if (cores_[i]) cores += " " + std::to_string(i) + ":" + std::to_string(cores_[i]);
     }
-    const uint64_t kicks = g_xma_kick_stats.kicks.exchange(0, std::memory_order_relaxed);
-    const uint64_t kick_ns = g_xma_kick_stats.ns.exchange(0, std::memory_order_relaxed);
-    const uint64_t longest_kick =
-        g_xma_kick_stats.longest_ns.exchange(0, std::memory_order_relaxed);
-    REXAPU_WARN(
-        "mixer: {} blocks in {:.1f} s, {:.2f} ms each ({:.2f} ms on CPU), {} over 5.3 ms, longest "
-        "{:.1f} ms, {} submitted; sound decoding {} requests, {:.0f} ms in all, longest {:.1f} ms; "
-        "blocks per core:{}",
-        blocks_, (now - report_start_) / 1e9, wall_ / 1e6 / blocks_, cpu_ / 1e6 / blocks_, late_,
-        longest_ / 1e6, g_blocks_submitted.exchange(0, std::memory_order_relaxed), kicks,
-        kick_ns / 1e6, longest_kick / 1e6, cores);
+    if (helper_) {
+      REXAPU_WARN(
+          "helper: {} rounds in {:.1f} s, {:.2f} ms each ({:.2f} ms on CPU), {} over 5.3 ms, "
+          "longest {:.1f} ms; ran {:.2f} ms after being signaled; rounds per core:{}",
+          blocks_, (now - report_start_) / 1e9, wall_ / 1e6 / blocks_, cpu_ / 1e6 / blocks_, late_,
+          longest_ / 1e6, wakes_ ? woke_ / 1e6 / wakes_ : 0.0, cores);
+    } else {
+      const uint64_t kicks = g_xma_kick_stats.kicks.exchange(0, std::memory_order_relaxed);
+      const uint64_t kick_ns = g_xma_kick_stats.ns.exchange(0, std::memory_order_relaxed);
+      const uint64_t longest_kick =
+          g_xma_kick_stats.longest_ns.exchange(0, std::memory_order_relaxed);
+      REXAPU_WARN(
+          "mixer: {} blocks in {:.1f} s, {:.2f} ms each ({:.2f} ms on CPU), {} over 5.3 ms, longest "
+          "{:.1f} ms, {} submitted; sound decoding {} requests, {:.0f} ms in all, longest {:.1f} ms; "
+          "blocks per core:{}",
+          blocks_, (now - report_start_) / 1e9, wall_ / 1e6 / blocks_, cpu_ / 1e6 / blocks_, late_,
+          longest_ / 1e6, g_blocks_submitted.exchange(0, std::memory_order_relaxed), kicks,
+          kick_ns / 1e6, longest_kick / 1e6, cores);
+    }
     ReportWaits();
     report_start_ = now;
     wall_ = cpu_ = longest_ = 0;
@@ -183,6 +214,8 @@ class MixerTimer {
     cores_.fill(0);
     waits_.Reset();
     queued_ = gave_up_ = pushed_off_ = 0;
+    woke_ = 0;
+    wakes_ = 0;
   }
 
  private:
@@ -210,13 +243,15 @@ class MixerTimer {
 
   void ReportWaits() {
     const double per_block = 1e6 * blocks_;
+    const char* who = helper_ ? "helper" : "mixer";
+    const char* unit = helper_ ? "round" : "block";
     REXAPU_WARN(
-        "mixer-wait: a block takes {:.2f} ms: {:.2f} on CPU, {:.2f} waiting for a free core{}, "
-        "{:.2f} asleep; the waits below cover {:.2f} ms ({:.2f} unlisted); per block it gave up "
+        "{}-wait: a {} takes {:.2f} ms: {:.2f} on CPU, {:.2f} waiting for a free core{}, "
+        "{:.2f} asleep; the waits below cover {:.2f} ms ({:.2f} unlisted); per {} it gave up "
         "the core {:.1f} times and was pushed off {:.1f} times",
-        wall_ / per_block, cpu_ / per_block, queued_ / per_block,
+        who, unit, wall_ / per_block, cpu_ / per_block, queued_ / per_block,
         schedstat_ >= 0 ? "" : " (not readable)", (wall_ - cpu_ - queued_) / per_block,
-        waits_.traced / per_block, waits_.untracked / per_block, double(gave_up_) / blocks_,
+        waits_.traced / per_block, waits_.untracked / per_block, unit, double(gave_up_) / blocks_,
         double(pushed_off_) / blocks_);
 
     const auto end = waits_.sites.begin() + waits_.site_count;
@@ -246,10 +281,10 @@ class MixerTimer {
         }
       }
       REXAPU_WARN(
-          "mixer-wait {}: {} at {:08X}<{:08X}<{:08X}: {} times, {:.2f} ms per block, longest "
+          "{}-wait {}: {} at {:08X}<{:08X}<{:08X}: {} times, {:.2f} ms per {}, longest "
           "{:.1f} ms{}",
-          i + 1, wait_trace::Name(site.kind), site.callers[0], site.callers[1], site.callers[2],
-          site.count, site.total / per_block, site.longest / 1e6, wakers);
+          who, i + 1, wait_trace::Name(site.kind), site.callers[0], site.callers[1], site.callers[2],
+          site.count, site.total / per_block, unit, site.longest / 1e6, wakers);
     }
   }
 
@@ -267,9 +302,25 @@ class MixerTimer {
   int schedstat_ = -1;
   int64_t queued_start_ = 0, queued_ = 0, gave_up_ = 0, pushed_off_ = 0;
   rusage usage_start_{};
+  const bool helper_;
+  bool running_ = false;
+  int64_t woke_ = 0;
+  uint32_t wakes_ = 0;
 };
 
 }  // namespace
+
+namespace wait_trace {
+
+void TraceHelper(const uint64_t* guest_lr, const uint64_t* guest_sp, const uint8_t* guest_memory,
+                 uint32_t idle) {
+  // Never freed: the thread may still pass through a Scope while it exits.
+  auto* timer = new MixerTimer(true);
+  timer->Attach(guest_lr, guest_sp, guest_memory);
+  timer->AttachHelper(idle);
+}
+
+}  // namespace wait_trace
 #endif
 
 AudioSystem::AudioSystem(runtime::FunctionDispatcher* function_dispatcher)
@@ -348,7 +399,10 @@ void AudioSystem::WorkerThreadMain() {
   uint32_t diag_pump_count = 0;
 #if defined(__ANDROID__)
   MixerTimer mixer_timer;
-  mixer_timer.Attach(worker_thread_->thread_state()->context(), memory()->virtual_membase());
+  {
+    const PPCContext* context = worker_thread_->thread_state()->context();
+    mixer_timer.Attach(&context->lr, &context->r1.u64, memory()->virtual_membase());
+  }
 #endif
   OutputReporter output_reporter;
   while (worker_running_) {

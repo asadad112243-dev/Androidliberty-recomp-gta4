@@ -670,6 +670,14 @@ void XThread::Execute() {
   // when another fiber switches back to the main execution context.
   main_fiber_ = rex::thread::Fiber::ConvertCurrentThread();
 
+#if REX_PLATFORM_ANDROID
+  // GTA IV's mixer wakes one helper thread and sleeps until it is done. Time
+  // that thread too (log only). Its idle wait returns to 0x82190A28.
+  if (creation_params_.start_address == 0x821909D0) {
+    rex::audio::wait_trace::TraceHelper(&ctx->lr, &ctx->r1.u64, base, 0x82190A28);
+  }
+#endif
+
   // Execute the function
   REXSYS_NOISY_DEBUG("XThread::Execute - Calling function at {:08X}", address);
   func(*ctx, base);

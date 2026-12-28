@@ -1,5 +1,6 @@
-// What the guest mixer thread waits for. Only the mixer thread records; other
-// threads just mark the objects they signal. The mixer's timer logs the result.
+// What the guest mixer thread waits for, and on Android the game's helper sound
+// thread too. Only those two record, each for itself; other threads just mark the
+// objects they signal. Their timers log the result.
 #pragma once
 
 #include <algorithm>
@@ -101,6 +102,13 @@ struct Recorder {
   uint32_t waker = 0, waker_entry = 0;
   int64_t signal_time = 0;  // 0 for a lock: the holder, not a signal
 
+  // The helper is measured in rounds, from leaving its idle wait until it is
+  // back in it. `idle` is that wait's guest return address (0 for the mixer).
+  uint32_t idle = 0;
+  // `woke` is the time from the signal until the thread ran again, or -1.
+  void (*round)(void* owner, bool begin, int64_t woke) = nullptr;
+  void* owner = nullptr;
+
   uint32_t Load(uint32_t address) const {
     uint32_t value;
     __builtin_memcpy(&value, guest_memory + address, sizeof(value));
@@ -175,8 +183,9 @@ struct Recorder {
   }
 };
 
-// Non-null on the mixer thread while it runs the guest callback. Also in
-// rexruntime: the game's own library times the voice lock through it.
+// Non-null on the mixer thread while it runs the guest callback, and on the
+// helper thread for good. Also in rexruntime: the game's own library times the
+// voice lock through it.
 extern constinit thread_local Recorder* t_recorder;
 
 // Times one wait. Inside another Scope it does nothing, so the outer name wins.
@@ -184,15 +193,27 @@ class Scope {
  public:
   explicit Scope(Kind kind, uint32_t caller = 0) : recorder_(t_recorder), kind_(kind) {
     if (!recorder_ || recorder_->depth++) return;
-    outer_ = true;
     callers_ = recorder_->Callers();
     if (caller) callers_ = {caller, 0, 0};
     start_ = Now();
+    if (recorder_->idle && kind == Kind::kObject && callers_[0] == recorder_->idle) {
+      idle_ = true;
+      recorder_->round(recorder_->owner, false, -1);
+      return;
+    }
+    outer_ = true;
   }
   ~Scope() {
     if (!recorder_) return;
     --recorder_->depth;
     if (outer_) recorder_->Add(kind_, callers_, start_, Now());
+    if (idle_) {
+      // A signal from before the wait did not wake it.
+      const int64_t signaled = recorder_->signal_time;
+      recorder_->waker = recorder_->waker_entry = 0;
+      recorder_->signal_time = 0;
+      recorder_->round(recorder_->owner, true, signaled >= start_ ? Now() - signaled : -1);
+    }
   }
   Scope(const Scope&) = delete;
   Scope& operator=(const Scope&) = delete;
@@ -201,6 +222,7 @@ class Scope {
   Recorder* recorder_;
   Kind kind_;
   bool outer_ = false;
+  bool idle_ = false;
   std::array<uint32_t, 3> callers_{};
   int64_t start_ = 0;
 };
@@ -215,6 +237,13 @@ inline void Woken(const SignalMark& mark) {
   recorder->waker = mark.thread.load(std::memory_order_relaxed);
   recorder->waker_entry = mark.entry.load(std::memory_order_relaxed);
 }
+
+#if defined(__ANDROID__)
+// Starts measuring the calling thread as the mixer's helper. The pointers are its
+// guest registers and memory; `idle` is described at Recorder::idle.
+void TraceHelper(const uint64_t* guest_lr, const uint64_t* guest_sp, const uint8_t* guest_memory,
+                 uint32_t idle);
+#endif
 
 // The thread that held a lock the mixer is about to wait for, and the game
 // function it took the lock in.
