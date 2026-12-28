@@ -19,6 +19,7 @@
 #include <unistd.h>
 #endif
 
+#include <rex/audio/wait_trace.h>
 #include <rex/audio/audio_system.h>
 #include <rex/diagnostics/gta4_transition.h>
 #include <rex/kernel/xboxkrnl/private.h>
@@ -40,7 +41,10 @@ u32 XAudioGetSpeakerConfig_entry(mapped_u32 config_ptr) {
 u32 XAudioGetVoiceCategoryVolumeChangeMask_entry(mapped_void driver_ptr, mapped_u32 out_ptr) {
   assert_true((driver_ptr.guest_address() & 0xFFFF0000) == 0x41550000);
 
-  rex::thread::Sleep(std::chrono::microseconds(1));
+  {
+    rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSleep);
+    rex::thread::Sleep(std::chrono::microseconds(1));
+  }
 
   // Checking these bits to see if any voice volume changed.
   // I think.
@@ -136,6 +140,7 @@ u32 XAudioSubmitRenderDriverFrame_entry(mapped_void driver_ptr, mapped_void samp
       diagnostics::gta4_transition::EventType::kAudioSubmit, 0, 0, 0,
       diagnostics::gta4_transition::kFlagBefore,
       driver_ptr.guest_address(), samples_ptr.guest_address());
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSubmit);
   audio_system->SubmitFrame(driver_ptr.guest_address() & 0x0000FFFF, samples_ptr.guest_address());
 
   return X_ERROR_SUCCESS;

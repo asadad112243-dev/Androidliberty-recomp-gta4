@@ -8,6 +8,7 @@
 #include <string_view>
 #include <thread>
 
+#include <rex/audio/wait_trace.h>
 #include <rex/logging.h>
 #include <rex/audio/handoff_trace.h>
 #include <rex/system/kernel_state.h>
@@ -125,11 +126,14 @@ bool IsAudioLifetimeTraceLoggingEnabled() {
 // locking is required because several of these generated methods call another
 // method in the same audited set.
 std::recursive_mutex g_audvoice_source_publication_mutex;
+// For the mixer's wait log: the thread that last took the lock, and where.
+std::atomic<uint32_t> g_audvoice_source_publication_holder{0};
+std::atomic<uint32_t> g_audvoice_source_publication_function{0};
 
 class AudVoiceSourcePublicationLock {
  public:
   explicit AudVoiceSourcePublicationLock(uint32_t pc=0)
-      : pc_(pc),start_(rex::audio::handoff::Enabled()?rex::audio::handoff::Clock():0),lock_(g_audvoice_source_publication_mutex),acquired_(start_?rex::audio::handoff::Clock():0) {}
+      : pc_(pc),start_(rex::audio::handoff::Enabled()?rex::audio::handoff::Clock():0),lock_(Lock(pc)),acquired_(start_?rex::audio::handoff::Clock():0) {}
   ~AudVoiceSourcePublicationLock() {
     if(start_) {
       const auto finish=rex::audio::handoff::Clock();
@@ -138,9 +142,27 @@ class AudVoiceSourcePublicationLock {
     }
   }
  private:
+  static std::unique_lock<std::recursive_mutex> Lock([[maybe_unused]] uint32_t pc) {
+#if defined(__ANDROID__)  // the mixer's wait log
+    namespace wait_trace = rex::audio::wait_trace;
+    std::unique_lock<std::recursive_mutex> lock(g_audvoice_source_publication_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+      wait_trace::Scope scope(wait_trace::Kind::kVoiceLock, pc);
+      wait_trace::HeldBy(g_audvoice_source_publication_holder.load(std::memory_order_relaxed),
+                         g_audvoice_source_publication_function.load(std::memory_order_relaxed));
+      lock.lock();
+    }
+    g_audvoice_source_publication_holder.store(wait_trace::ThreadId(), std::memory_order_relaxed);
+    g_audvoice_source_publication_function.store(pc, std::memory_order_relaxed);
+    return lock;
+#else
+    return std::unique_lock<std::recursive_mutex>(g_audvoice_source_publication_mutex);
+#endif
+  }
+
   uint32_t pc_=0;
   uint64_t start_=0;
-  std::lock_guard<std::recursive_mutex> lock_;
+  std::unique_lock<std::recursive_mutex> lock_;
   uint64_t acquired_=0;
 };
 

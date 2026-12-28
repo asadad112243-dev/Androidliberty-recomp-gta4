@@ -13,7 +13,9 @@
 #include <sys/resource.h>
 #include <android/log.h>
 #include <cerrno>
+#include <cstdio>
 #include <ctime>
+#include <fcntl.h>
 #include <sched.h>
 #include <unistd.h>
 #endif
@@ -27,12 +29,14 @@
 #include <rex/audio/audio_driver.h>
 #include <rex/audio/audio_system.h>
 #include <rex/audio/flags.h>
+#include <rex/audio/wait_trace.h>
 #include <rex/audio/xma/decoder.h>
 #include <rex/dbg.h>
 #include <rex/diagnostics/gta4_transition.h>
 #include <rex/logging.h>
 #include <rex/math.h>
 #include <rex/memory/ring_buffer.h>
+#include <rex/ppc/context.h>
 #include <rex/stream.h>
 #include <rex/string/buffer.h>
 #include <rex/system/thread_state.h>
@@ -108,16 +112,43 @@ std::atomic<uint32_t> g_blocks_submitted{0};
 
 // Logs every 10 s how long the guest mixer takes per block, beside the output's
 // "blocks were silence" line. A block is 5.3 ms of sound. CPU time close to the
-// total means the mixer is slow; far below it means the mixer is waiting.
+// total means the mixer is slow; far below it means the mixer is waiting, and
+// the "mixer-wait" lines say on what (see wait_trace.h).
 class MixerTimer {
  public:
+  ~MixerTimer() {
+    if (schedstat_ >= 0) close(schedstat_);
+  }
+
+  // On the mixer thread, before the first block.
+  void Attach(const PPCContext* context, const uint8_t* guest_memory) {
+    waits_.guest_lr = &context->lr;
+    waits_.guest_sp = &context->r1.u64;
+    waits_.guest_memory = guest_memory;
+    char path[64];
+    std::snprintf(path, sizeof(path), "/proc/self/task/%d/schedstat", int(gettid()));
+    schedstat_ = open(path, O_RDONLY | O_CLOEXEC);
+    wait_trace::g_enabled.store(true, std::memory_order_relaxed);
+  }
+
   void Begin() {
+    queued_start_ = QueuedTime();
+    getrusage(RUSAGE_THREAD, &usage_start_);
+    waits_.stack_top = uint32_t(*waits_.guest_sp);
+    waits_.depth = 0;
+    wait_trace::t_recorder = &waits_;
     wall_start_ = Now(CLOCK_MONOTONIC);
     cpu_start_ = Now(CLOCK_THREAD_CPUTIME_ID);
   }
 
   void End() {
     const int64_t now = Now(CLOCK_MONOTONIC);
+    wait_trace::t_recorder = nullptr;
+    queued_ += QueuedTime() - queued_start_;
+    rusage usage{};
+    getrusage(RUSAGE_THREAD, &usage);
+    gave_up_ += usage.ru_nvcsw - usage_start_.ru_nvcsw;
+    pushed_off_ += usage.ru_nivcsw - usage_start_.ru_nivcsw;
     const int64_t block = now - wall_start_;
     wall_ += block;
     longest_ = std::max(longest_, block);
@@ -145,13 +176,83 @@ class MixerTimer {
         blocks_, (now - report_start_) / 1e9, wall_ / 1e6 / blocks_, cpu_ / 1e6 / blocks_, late_,
         longest_ / 1e6, g_blocks_submitted.exchange(0, std::memory_order_relaxed), kicks,
         kick_ns / 1e6, longest_kick / 1e6, cores);
+    ReportWaits();
     report_start_ = now;
     wall_ = cpu_ = longest_ = 0;
     blocks_ = late_ = 0;
     cores_.fill(0);
+    waits_.Reset();
+    queued_ = gave_up_ = pushed_off_ = 0;
   }
 
  private:
+  // Time this thread has spent ready to run with no core free, or 0 if the
+  // kernel does not say.
+  int64_t QueuedTime() const {
+    char text[96];
+    const ssize_t size = schedstat_ >= 0 ? pread(schedstat_, text, sizeof(text) - 1, 0) : -1;
+    if (size <= 0) return 0;
+    text[size] = 0;
+    long long ran = 0, queued = 0;
+    return std::sscanf(text, "%lld %lld", &ran, &queued) == 2 ? queued : 0;
+  }
+
+  static std::string ThreadName(uint32_t tid) {
+    char path[64], name[32] = "gone";
+    std::snprintf(path, sizeof(path), "/proc/self/task/%u/comm", tid);
+    if (const int file = open(path, O_RDONLY | O_CLOEXEC); file >= 0) {
+      const ssize_t size = read(file, name, sizeof(name) - 1);
+      close(file);
+      if (size > 0) name[name[size - 1] == '\n' ? size - 1 : size] = 0;
+    }
+    return name;
+  }
+
+  void ReportWaits() {
+    const double per_block = 1e6 * blocks_;
+    REXAPU_WARN(
+        "mixer-wait: a block takes {:.2f} ms: {:.2f} on CPU, {:.2f} waiting for a free core{}, "
+        "{:.2f} asleep; the waits below cover {:.2f} ms ({:.2f} unlisted); per block it gave up "
+        "the core {:.1f} times and was pushed off {:.1f} times",
+        wall_ / per_block, cpu_ / per_block, queued_ / per_block,
+        schedstat_ >= 0 ? "" : " (not readable)", (wall_ - cpu_ - queued_) / per_block,
+        waits_.traced / per_block, waits_.untracked / per_block, double(gave_up_) / blocks_,
+        double(pushed_off_) / blocks_);
+
+    const auto end = waits_.sites.begin() + waits_.site_count;
+    std::sort(waits_.sites.begin(), end, [](const wait_trace::Site& a, const wait_trace::Site& b) {
+      return a.total > b.total;
+    });
+    const uint32_t shown = std::min<uint32_t>(waits_.site_count, 8);
+    for (uint32_t i = 0; i < shown; ++i) {
+      const wait_trace::Site& site = waits_.sites[i];
+      std::string wakers;
+      for (const wait_trace::Waker& waker : site.wakers) {
+        if (!waker.count) continue;
+        errno = 0;
+        const int nice = getpriority(PRIO_PROCESS, waker.thread);
+        char text[192];
+        int length = std::snprintf(text, sizeof(text), "; %s %s (tid %u, %s %08X, nice %s) %ux",
+                                   waker.timed ? "woken by" : "held by",
+                                   ThreadName(waker.thread).c_str(), waker.thread,
+                                   waker.timed ? "start" : "in", waker.entry,
+                                   errno ? "?" : std::to_string(nice).c_str(), waker.count);
+        wakers.append(text, size_t(std::clamp(length, 0, int(sizeof(text)) - 1)));
+        if (waker.timed) {
+          length = std::snprintf(text, sizeof(text), ", signal after %.2f ms, ran %.2f ms later",
+                                 waker.until_signal / 1e6 / waker.timed,
+                                 waker.after_signal / 1e6 / waker.timed);
+          wakers.append(text, size_t(std::clamp(length, 0, int(sizeof(text)) - 1)));
+        }
+      }
+      REXAPU_WARN(
+          "mixer-wait {}: {} at {:08X}<{:08X}<{:08X}: {} times, {:.2f} ms per block, longest "
+          "{:.1f} ms{}",
+          i + 1, wait_trace::Name(site.kind), site.callers[0], site.callers[1], site.callers[2],
+          site.count, site.total / per_block, site.longest / 1e6, wakers);
+    }
+  }
+
   static int64_t Now(clockid_t clock) {
     timespec time{};
     clock_gettime(clock, &time);
@@ -162,6 +263,10 @@ class MixerTimer {
   int64_t longest_ = 0;
   uint32_t blocks_ = 0, late_ = 0;
   std::array<uint32_t, 16> cores_{};
+  wait_trace::Recorder waits_;
+  int schedstat_ = -1;
+  int64_t queued_start_ = 0, queued_ = 0, gave_up_ = 0, pushed_off_ = 0;
+  rusage usage_start_{};
 };
 
 }  // namespace
@@ -243,6 +348,7 @@ void AudioSystem::WorkerThreadMain() {
   uint32_t diag_pump_count = 0;
 #if defined(__ANDROID__)
   MixerTimer mixer_timer;
+  mixer_timer.Attach(worker_thread_->thread_state()->context(), memory()->virtual_membase());
 #endif
   OutputReporter output_reporter;
   while (worker_running_) {

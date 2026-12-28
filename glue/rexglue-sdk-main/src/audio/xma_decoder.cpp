@@ -20,6 +20,7 @@
 
 #include <rex/audio/xma/context.h>
 #include <rex/audio/handoff_trace.h>
+#include <rex/audio/wait_trace.h>
 #include <rex/audio/xma/decoder.h>
 #include <rex/cvar.h>
 #include <rex/dbg.h>
@@ -320,6 +321,8 @@ uint32_t XmaDecoder::ReadRegister(uint32_t addr) {
 
 void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
   SCOPE_profile_cpu_f("apu");
+  // Kicks, locks and clears can all wait for a decode.
+  rex::audio::wait_trace::Scope wait_scope(rex::audio::wait_trace::Kind::kXma);
 
   uint32_t r = (addr & 0xFFFF) / 4;
   value = rex::byte_swap(value);

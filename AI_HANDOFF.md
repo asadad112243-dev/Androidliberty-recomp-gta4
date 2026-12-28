@@ -249,3 +249,38 @@ Three launcher switches, **all off by default**, none tested on the phone:
 Test: same place and route, turn on "GPU time report" for every run, add one other switch per run,
 and compare the `gpu-passes:` lines and FPS. The pass timer's logic was compiled and simulated on a
 PC with stand-ins for Vulkan.
+
+## Agent 2: what the mixer waits for (2026-12-28)
+
+Logging only; no sound behaviour changes. Pushed with `[skip ci]`: **not built, not
+run on the phone**. The user builds later.
+
+Every 10 s, after the `mixer:` line:
+
+- `mixer-wait:` per block: time on CPU, waiting for a free core, asleep, and how much
+  of it the listed waits cover; voluntary and forced context switches.
+- `mixer-wait N:` the 8 largest waits: kind, the game return address and two callers
+  up, count, time per block, longest, and either the thread that signaled it (name,
+  tid, guest start address, nice, time to the signal and from signal to running) or,
+  for the voice lock, the thread that held it and the function it took it in.
+
+Kinds: kernel object waits, critical section, spin lock, sleep, yield, the
+`audVoiceXenon` source publication lock (shared with game threads), XMA decoder calls,
+sound submit, kernel global lock (in `GetNativeObject` only). Other host locks show
+only as "asleep" not covered by any wait.
+
+Files (under `glue/rexglue-sdk-main/`): new `include/rex/audio/wait_trace.h` and
+`src/audio/wait_trace.cpp`; `src/audio/{audio_system,xma_decoder}.cpp`,
+`src/audio/CMakeLists.txt`, `include/rex/system/xobject.h`,
+`src/system/{xobject,xevent,xsemaphore,xmutant,xthread}.cpp`,
+`src/kernel/xboxkrnl/xboxkrnl_{rtl,threading,audio,audio_xma}.cpp`,
+`gta4-recomp/src/gta4_audio_lifetime_trace.cpp`.
+
+Checks: edited files syntax-checked on a PC (the Android-only parts of
+`audio_system.cpp` too, with a stub `android/log.h`; the decoder with a stub FFmpeg
+header); the report and voice lock code run against fake threads with address and
+thread sanitizers. `gta4_audio_lifetime_trace.cpp` as a whole was not compiled (it
+needs generated headers). No link or Android build.
+
+Known costs: a few timer reads per wait on the mixer thread, one per signal on other
+threads. The edited functions lose their PGO counts if they are in a profiled library.

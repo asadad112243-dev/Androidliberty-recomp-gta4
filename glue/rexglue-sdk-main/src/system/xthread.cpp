@@ -16,6 +16,7 @@
 
 #include <fmt/format.h>
 
+#include <rex/audio/wait_trace.h>
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/dbg.h>
@@ -1101,6 +1102,7 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable, uint64_t in
   }
   timeout_ms = chrono::Clock::ScaleGuestDurationMillis(timeout_ms);
   CheckTitleTermination();
+  rex::audio::wait_trace::Scope wait_scope(rex::audio::wait_trace::Kind::kSleep);
   if (alertable) {
     auto result = rex::thread::AlertableSleep(std::chrono::milliseconds(timeout_ms));
     CheckTitleTermination();

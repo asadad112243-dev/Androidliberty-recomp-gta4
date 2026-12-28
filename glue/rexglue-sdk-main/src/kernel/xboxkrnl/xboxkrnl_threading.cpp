@@ -24,6 +24,7 @@
 #include <pthread.h>
 #endif
 
+#include <rex/audio/wait_trace.h>
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/dbg.h>
@@ -476,6 +477,7 @@ std::string TakeYieldCountSummary(size_t max_threads) {
 
 u32 NtYieldExecution_entry() {
   CurrentYieldCounter().yields.fetch_add(1, std::memory_order_relaxed);
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kYield);
   rex::thread::MaybeYield();
   return X_STATUS_SUCCESS;
 }
@@ -1156,6 +1158,7 @@ uint32_t xeKeInsertQueueApc(XAPC* apc, uint32_t arg1, uint32_t arg2, uint32_t pr
 
 u32 KfAcquireSpinLock_entry(mapped_u32 lock_ptr) {
   auto lock = reinterpret_cast<X_KSPINLOCK*>(lock_ptr.host_address());
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSpinLock);
   return xeKeKfAcquireSpinLock(current_ppc_context(), lock);
 }
 
@@ -1166,6 +1169,7 @@ void KfReleaseSpinLock_entry(mapped_u32 lock_ptr, u32 old_irql) {
 
 void KeAcquireSpinLockAtRaisedIrql_entry(mapped_u32 lock_ptr) {
   auto lock = reinterpret_cast<X_KSPINLOCK*>(lock_ptr.host_address());
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSpinLock);
   xeKeKfAcquireSpinLock(current_ppc_context(), lock, false);
 }
 
