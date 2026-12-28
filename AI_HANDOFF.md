@@ -2,6 +2,9 @@
 
 No `AI_HANDOFF.md` existed on any branch before 2026-12-27; this file starts it.
 
+**Start with the Agent 1 section at the end:** current baseline, review of the other changes and the
+test procedure.
+
 ## Project facts
 
 - Goal: 20-25 FPS minimum, no sound stutter. The user reads simple English, has no PC and tests on
@@ -547,3 +550,194 @@ Time report, calm timer, swap, lazy resolves and "Sound on fast cores" all on. T
 - Graphics chip 45-48 ms a frame in gameplay, now the main limit. In 1200x540: unmarked
   draws 20-27 ms, copies about 11 ms in 16 passes, postfx 3 ms.
 - The `liberty-pgo` zip is still the old recording (and arrived cut short).
+## Agent 1: audit, baseline and QA (2026-12-27)
+
+Read-only audit of code at `c29701f` (`phone-fixes`). Nothing was built or run on a phone by Agent 1.
+No audio, renderer or other production file was changed. Added: this section and
+`docs/performance/summarize_log.py` (reads saved logs only).
+
+`GS` = `glue/rexglue-sdk-main/src/graphics/gta4_native/graphics_system.cpp`
+
+### Reference builds (preserve these)
+
+| Name | Commit | APK run | State |
+|---|---|---|---|
+| R0, original reference | `de0d4f3` | 52075323906 | Built; no log from it seen by Agent 1 |
+| R1, current candidate | `28526c4` (code equal to `c29701f`) | 52115544021 | Built; **never measured** |
+
+- Download and keep the R0 APK now; CI artifacts expire.
+- R1 adds, over R0: XMA inline decode, pinning rewrite, **smaller sun shadows on by default**,
+  settings merge, per-library PGO and audio counters. A difference between R0 and R1 cannot be
+  assigned to one change.
+- Before going back from R1 to R0: run R1 once with "Full quality shadows" ticked. R1 can save
+  `gta4_native_shadow_min_indices = 300` in `native.toml`, and R0 does not remove it.
+
+### Measured data (older builds, not a controlled comparison)
+
+Medians of one-second HUD samples with GPU at least 20 ms. Build is inferred from log markers; logs
+do not record the commit. Reproduce with `python3 docs/performance/summarize_log.py <logs>`.
+
+| Log (process) | Build (inferred) | Size | Samples | FPS | Frame ms | GPU ms | Recorder ms | Screen ms | Silence |
+|---|---|---|---|---|---|---|---|---|---|
+| 26 Dec 08:36 | `b8d042f` | 800x360 | 31 | 20.9 | 48 | 31 | 21 | 20 | 44% |
+| 26 Dec 13:16 | `be511d4`, old pinning on | 800x360 | 61 | 14.6 | 68 | 33 | 29 | 22 | 12% |
+| 26 Dec 18:46 | `9f6e757` | 800x360 | 26 | 23.4 | 43 | 32.5 | 21 | 1 | 52% |
+| 26 Dec 22:58 | `60e96d5` source | 1066x480 | **5** | 20.5 | 49 | 46 | 22 | 3 | 60% (one report) |
+| 26 Dec 22:59 | `60e96d5` source | 1200x540 | 49 | 14.5 | 69 | 62 | 38 | 0 | 53% |
+| 27 Dec 09:16 | `a44fc98` PGO recording | 1200x540 | 59 | 12.4 | 81 | 53 | 39 | 0 | 61% |
+
+- **User-reported baseline:** about 20-23 FPS, GPU 41-47 ms, 1066x480. Only the 22:58 session
+  (about 25 seconds) matches it. Treat it as not yet reproduced.
+- The 26 Dec 13:49 and 27 Dec 07:12 logs cited above were not available to Agent 1.
+- "GPU ms" is the main command buffer only (not the present pass). "Recorder" is the HUD's "Draw
+  thread". These are one-second averages, so there are no per-frame percentiles or 1% lows.
+- CPU: in the 22:59 and 09:16 runs the busiest guest thread used 64-72% of one core and
+  `GtaRecorder` 50-56%. The HUD lists only three threads.
+
+### Audio audit
+
+- nice -16 is set for Audio Worker (`src/audio/audio_system.cpp`), XMA Decoder
+  (`src/audio/xma_decoder.cpp`) and the submitting thread (`src/kernel/xboxkrnl/xboxkrnl_audio.cpp`).
+  Logs show success.
+- Guest priority calls map to nice -10..4 (`src/system/xthread.cpp`, about lines 870-915). Such a
+  call on a sound thread would replace -16. No log shows one.
+- Game threads were seen at nice -20 in the 13:16 log. Where -20 comes from was not found.
+- Output: 48 kHz, 256 samples per block (5.33 ms). Capacity is min(64, `audio_maxqframes`); the Mali
+  profile sets 64. One credit starts one guest mixer callback. Pause and resume keep credits correct.
+- Edge cases by reading, not seen in logs: a failed `SDL_PutAudioStreamData` loses a credit; so does
+  a callback that submits nothing; an idle worker can sleep an extra 500 ms.
+- SDL sources are not checked out in the audit clone, so the output thread's priority is unaudited.
+
+### Renderer and GPU audit
+
+- Path: guest thread captures draws (including DXT decode) -> `GtaWorker` assembles ->
+  `GtaRecorder` records and submits -> presenter draws to a 2400x1080 swapchain.
+- Profile: height cap 540, AA and MSAA off, draw distance down to 80%, densities 0.3, FPS guard 2,
+  pinning 0, queued frames 3. Launcher default on Mali: shadow map base 128 and no shadows below
+  300 indices.
+- 09:16 log: median about 42 render pass ends and 39 resolves per frame.
+- `GS` lines 18403, 19131, 26145, 26605, 26778, 28224, 28941, 29310 use a vertex-and-fragment
+  destination stage. Candidate for unnecessary GPU waiting; **not measured**, and some may be needed.
+- Off: `gta4_native_lazy_resolves`, `gta4_native_fs_relaxed_precision`. On: shader loop watchdog.
+- No per-pass GPU timing exists from this phone.
+
+### PGO profiles (`os/android/pgo/liberty-pgo-20261227.zip`)
+
+| Process | `libmain` total count | `rexgpu` total count | Note |
+|---|---|---|---|
+| 18406 | 3.04e9 | 5.10e9 | no log available |
+| 20026 | 3.15e9 | 5.23e9 | no log available; 97% edge overlap with 18406 (`libmain`) |
+| 23456 | 16.79e9 | 42.42e9 | same PID as the 09:16 log, about 5.6 minutes |
+
+- Format 10; 44,696 `libmain` and 6,818 renderer functions. Process 23456 carries about 73% and 80%
+  of the counts.
+- The counters cannot show which scenes were played. Cutscenes, fights, chases, collisions,
+  explosions and death are the user's report.
+- Separate them with
+  `llvm-profdata merge -o libmain.profdata libmain-*.profraw` and
+  `llvm-profdata merge -o rexgpu.profdata rexgpu-*.profraw`.
+
+### Review of changes
+
+**Agent 3, `a865847` (PGO split):** script syntax and YAML pass. Reproduced: hot thresholds 31,287 /
+120,669 / 910,360, 176 shared names (58 counted in both), and the hot-function counts for each
+library alone. Merged and cold counts differ a little with Agent 1's method (`libmain` merged hot:
+2,119 against 2,099); the direction is the same. No defect found. Speed effect unmeasured.
+
+**Agent 2, `28526c4` (audio counters, buffer choice):** read only; no defect found. The output
+callback no longer logs. "Audio Worker is never in the top three" holds for gameplay samples (it
+does appear in a few menu samples). Device behaviour unmeasured.
+
+**`237bd46` (pinning, shadows, settings merge):** pinning logic read, no defect found.
+`ProfileMerge` run on a PC against the 09:16 log's `args.txt`: pinning 2 became 0,
+`gta4_native_msaa=off` was added, a second merge changed nothing, a player edit was kept.
+Smaller shadows are a **visible quality change that is on by default**; not checked on a device.
+
+### Open defects (not changed by any agent)
+
+1. **Confirmed abort:** 26 Dec 19:54:44, invalid `pthread_t` in `pthread_gettid_np` (crash buffer in
+   the 09:16 log). Suspects: `src/core/threading_posix.cpp` lines 716, 723, 750, 777, 818. No
+   backtrace seen.
+2. **Unconfirmed crashes:** SIGSEGV traces through `sub_8297CE78` (26 Dec 08:39 and 22:59). No
+   Android crash record was seen; the user did not notice a crash.
+3. **Sound stutter:** not fixed.
+
+### Documentation that differs from the source
+
+- `docs/android/` does not describe the new small-shadow default; `ADVANCED.md` still gives base 256
+  and `shadow_min_indices` 0.
+- `ADVANCED.md` gives 32 as the Android `audio_maxqframes` default; the Mali profile sets 64.
+- `ADVANCED.md` says `--android_surface` is broken with the height cap. The presenter has code that
+  may address it. Not tested.
+- `PGO.md` asks for 10-15 minutes; the main recorded session was about 5.6 minutes.
+
+### Test procedure (phone only)
+
+**Fixed setup**
+
+1. Battery above 50%, unplugged, same brightness, other apps closed, phone cool (wait 10 minutes).
+2. Same save. Launcher: "Show FPS on screen" on, **"Full quality shadows" ticked** (R1),
+   Fast-core pinning, Max FPS and 360p off. Screenshot the launcher settings.
+3. Start with **Play (Debug Log)** every time.
+
+**Scenes**
+
+| ID | Scene | Time | Use |
+|---|---|---|---|
+| S1 | Stand at one fixed outdoor spot, camera not moved | 90 s | FPS, GPU, picture |
+| S2 | Drive one fixed route | 2 min | FPS, sound |
+| S3 | Same cutscene from the same save | full | sound |
+| S4 | Police chase, crashes, explosions | 3 min | sound, crashes only |
+| S5 | Free play | 20 min | crashes, heat |
+
+**Each run**
+
+1. Load, wait 60 seconds (warm-up), then play one scene only. Restart the game for each run.
+2. In S1 take one screenshot.
+3. Count heard stutters: none, a few, constant.
+4. Close the game, save the debug log, send it with the scene ID and APK run number.
+5. Check `Android/data/com.libertyrecomp/files/crash_reports/`.
+
+**Comparing:** change one thing. Order A, B, A, B, A, B for S1 and S2. Report the median and the
+range of the three runs. If the ranges overlap, report "no clear change".
+
+**Pass for a change:** no new `Fatal signal` or crash report; silence not higher; FPS in S1 and S2
+not lower; screenshot shows no unexplained difference; save still loads.
+
+### For Agent 2
+
+1. First ask for S1 and S2 runs on R1 (defaults, with full shadows). There is no valid R1 number yet.
+2. Then one switch per pair: "Old sound decoding", "Sound on fast cores", buffer size.
+3. Read the `mixer:` line: CPU close to wall time means slow mixing; far below means waiting.
+4. Judge sound by silence percent, lowest queue, longest callback gap and the user's ears, together
+   with FPS.
+5. Ask for any crash report; defect 1 is in shared CPU threading code.
+6. Tell Agent 1 the commit and APK run of each change to be regression tested.
+
+**Final regression status:** not started. It needs device runs.
+
+### Agent 1 update, 28 Dec: sound test verification (commit `a0c1b3d`)
+
+This replaces "never measured" above for R1 sound. Logs `liberty-debug-20261228-*`, APK run
+52115544021 (attribution from the section on device results). Scenes were not controlled. The logs
+overlap (each file can start with the previous run), so lines were merged by process ID.
+
+| Run | Launch args | Sound buffer (inferred) | Silence | Mixer ms/block |
+|---|---|---|---|---|
+| 064115 default | 34 | 64 | 14.5% | 6.1 |
+| 063632 fast cores | 35 | 64 | 4.8% | 5.4 |
+| 065030 fast cores | 35 | 64 | 5.0% | 5.4 |
+| 064628 fast cores | 35 | **32** | 5.9% (short run) | 5.5 |
+| 064835 fast cores + old decoding (inferred) | 36 | **32** | 43% (short run) | 10.3 |
+
+- Agent 2's figures are confirmed within about 1 point (064835 includes one more window that sits in
+  the next file).
+- Correction: 064628 and 064835 reached only 25 queued blocks, against 57-58 at the same point in the
+  64-block runs. They very likely used 32. Ask the user. 064835 therefore changes two things at once.
+- **064115 ended with SIGSEGV traces on two threads at 06:46:07**, again through `sub_8297CE78`
+  (third time: 26 Dec 08:39 and 22:59). No Android crash record was seen. Check `crash_reports/`.
+- Sound is improved, not fixed. Recommended for now: fast cores on, old decoding off, buffer 64.
+  Not yet a default: fast cores needs controlled S1/S2 runs for FPS and heat.
+- The PGO zips saved 27 Dec 18:16 to 28 Dec 06:50 have identical contents (no new recording).
+- Not reviewed by Agent 1: `a0c1b3d` (GPU test switches). The `GS` line numbers above are from
+  `c29701f` and have moved.
