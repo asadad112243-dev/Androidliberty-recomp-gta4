@@ -203,3 +203,31 @@ Keep a change only if silence falls and FPS in the same spot does not.
   (`bcb9920`). Do not turn that back on as an audio fix.
 - Only the Audio Worker logs the output line; if it is stuck in the guest
   callback, the line is late and covers a longer period (the seconds are shown).
+
+### Device results (2026-12-28, user's logs, APK from run 52115544021)
+
+This replaces "not tested on a device" above. Gameplay windows only (decoding
+active). Fast-core pinning was off in all runs (`gta4_thread_pinning=0`).
+Scenes and temperature were not controlled. FPS is the mean of the HUD lines.
+
+| Log | Switches (from the log) | Play | Silence | Mixer ms/block | FPS | Temp |
+|---|---|---|---|---|---|---|
+| 064115 | default | 250 s | 14.4% | 6.1 | 19.3 | 35-37 C |
+| 063632 | fast cores | 220 s | 4.5% | 5.4 | 20.5 | 31-34 C |
+| 064628 | fast cores | 70 s | 5.5% | 5.5 | 17.5 | 37 C |
+| 065030 | fast cores | 200 s | 4.9% | 5.4 | 21.5 | 36-37 C |
+| 064835 | fast cores + one more, probably old decoding | 50 s | 42% | 9.8 | 19.2 | 37 C |
+
+- Older builds gave 44-62% silence with pinning off.
+- "Fast cores" is read from the log (`sound threads on cores 6,7`). "Old
+  decoding" is **inferred**: one more launch argument (`args=36`) and 0.6 ms per
+  decode request against 0.16-0.18 ms. Ask the user to confirm.
+- No FPS loss from the fast-core switch is visible, within uncontrolled scenes.
+- The sound buffer choice is not logged. The three long runs reached 57-59
+  queued blocks, so they used 64. No result for 32, 40 or 48.
+- In the default run silence grew from a few percent to 15-27% over five minutes.
+- Still open: about 5% silence with fast cores. A mixer block takes about 5.4 ms
+  of wall time (deadline 5.33 ms) but 0.08 ms of CPU. What it waits for is not
+  known; decoding accounts for only part of it.
+- The `liberty-pgo` zips sent with these logs hold the old recordings again. No
+  new profile data is needed.
