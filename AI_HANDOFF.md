@@ -387,3 +387,19 @@ pass-end lines L32660/L35250), so the split by kind of work is still not measure
   high "waiting for a free core" means contention; otherwise the wait lines name it.
 - Checked with a syntax check of the Android paths and a fake mixer/helper pair on a PC
   (address and thread sanitizers; the one reported leak is the intentionally kept timer).
+
+### Swap switch and copy reasons (2026-12-28 16:45-16:55, run 52274731225)
+
+- Both runs: 360p, small shadow map, swap on. Logs `164537` (medium) and `164952` (lowest).
+- `resolve-swaps=1.0/1.0`: only one copy per frame is swapped. `copies` time did not fall
+  (6.6-6.9 ms; 6.3 ms in an earlier 360p run without swap). No gain: leave the switch off.
+- The medium run ends in a 4 s flood of `placement-view-rejected reason=depth-view` (about 5000
+  errors). None in the lowest run (those in its file belong to the earlier process) or in logs
+  from before the switch. Cause not known; not shown to be the swap.
+- `resolve-kinds`: full-size conversions are f97->97 with exponent (why01) and f37->37 for content
+  held by another surface plus guest MSAA (why14). Materializations reinterpret f37<->f97. No
+  safe removal found.
+- Lowest run, mean of 61 HUD samples: frame 46.7 ms, GPU 32.8 ms, draw thread 21.7 ms busy, GPU
+  wait 0.2 ms. The 480p run without swap: frame 43.6, GPU 39.4, GPU wait 9.7. So at 360p the GPU
+  is no longer the main limit, and the lower GPU time did not raise the frame rate. What limits
+  it is not established.
