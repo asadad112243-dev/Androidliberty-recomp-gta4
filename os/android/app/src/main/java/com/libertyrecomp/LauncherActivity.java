@@ -305,6 +305,24 @@ public class LauncherActivity extends Activity {
                     perf.edit().putBoolean(PERF_FULL_SHADOWS, on).apply());
             left.addView(fullShadows, matchWrap(dp(4)));
         }
+        android.widget.CheckBox gpuTimes = styledCheck("GPU time report",
+                "Writes to the log which drawing costs the graphics chip the most.",
+                perf.getBoolean(PERF_GPU_TIMES, false));
+        gpuTimes.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_GPU_TIMES, on).apply());
+        left.addView(gpuTimes, matchWrap(dp(4)));
+        android.widget.CheckBox fastMath = styledCheck("Fast shader math (test)",
+                "May be faster. Untick it if light or shadows look wrong.",
+                perf.getBoolean(PERF_FAST_MATH, false));
+        fastMath.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_FAST_MATH, on).apply());
+        left.addView(fastMath, matchWrap(dp(4)));
+        android.widget.CheckBox fewerShadows = styledCheck("Fewer small shadows (test)",
+                "Faster: more small objects cast no shadow.",
+                perf.getBoolean(PERF_FEWER_SHADOWS, false));
+        fewerShadows.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_FEWER_SHADOWS, on).apply());
+        left.addView(fewerShadows, matchWrap(dp(4)));
         android.widget.CheckBox oldSound = styledCheck("Old sound decoding",
                 "Undoes the newest sound change. Use it to compare.",
                 perf.getBoolean(PERF_OLD_SOUND, false));
@@ -1176,6 +1194,9 @@ public class LauncherActivity extends Activity {
     private static final String PERF_OLD_DRAWING = "old_drawing";
     private static final String PERF_OLD_SOUND = "old_sound";
     private static final String PERF_FULL_SHADOWS = "full_shadows";
+    private static final String PERF_GPU_TIMES = "gpu_times";
+    private static final String PERF_FAST_MATH = "fast_math";
+    private static final String PERF_FEWER_SHADOWS = "fewer_shadows";
     private static final String PERF_SOUND_FAST_CORES = "sound_fast_cores";
     private static final String PERF_SOUND_BUFFER = "sound_buffer";
     private static final int[] SOUND_BUFFERS = {0, 32, 40, 48, 64};
@@ -1394,6 +1415,12 @@ public class LauncherActivity extends Activity {
                                 perf.getBoolean(PERF_FULL_SHADOWS, false));
                     }
                 }
+                intent.putExtra(LibertyActivity.EXTRA_GPU_TIMES,
+                        perf.getBoolean(PERF_GPU_TIMES, false));
+                intent.putExtra(LibertyActivity.EXTRA_FAST_MATH,
+                        perf.getBoolean(PERF_FAST_MATH, false));
+                intent.putExtra(LibertyActivity.EXTRA_FEWER_SHADOWS,
+                        perf.getBoolean(PERF_FEWER_SHADOWS, false));
                 intent.putExtra(LibertyActivity.EXTRA_TINY_PICTURE,
                         perf.getBoolean(PERF_TINY, false));
                 intent.putExtra(LibertyActivity.EXTRA_SPEED_BOOST,

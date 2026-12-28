@@ -431,6 +431,8 @@ REXCVAR_DEFINE_BOOL(gta4_pipeline_stats, false, "GTA IV/Diagnostics",
                     "Log driver shader statistics of the most-drawn pipelines (Android)");
 REXCVAR_DEFINE_BOOL(gta4_gpu_counters, false, "GTA IV/Diagnostics",
                     "Sample Adreno hardware counters per frame through VK_KHR_performance_query (Android)");
+REXCVAR_DEFINE_BOOL(gta4_gpu_pass_times, false, "GTA IV/Diagnostics",
+                    "Log the GPU time of each size of render pass every 10 s (Android)");
 REXCVAR_DEFINE_BOOL(gta4_native_pipelined_recording, true, "GTA IV/Graphics/Native Renderer",
                     "Record and submit each frame on a second thread while the worker assembles the next");
 REXCVAR_DEFINE_BOOL(gta4_native_async_command_retire, true, "GTA IV/Graphics/Native Renderer",
@@ -788,6 +790,134 @@ struct HudGpuTimer {
   }
 };
 HudGpuTimer g_hud_gpu_timer;
+
+// GPU time of each size of render pass (launcher "GPU time report"). A timestamp
+// goes in front of every rendering scope, and the time up to the next one is
+// counted for that scope's size. A tile-based GPU overlaps passes, so read it as
+// approximate. Recorder thread only; shares g_hud_gpu_timer's queue and clock.
+struct HudPassTimer {
+  static constexpr uint32_t kSlots = NativeFrameContextRing::kSlotCount;
+  static constexpr uint32_t kStamps = 512;  // per frame
+  struct Total {
+    uint64_t ns = 0;
+    uint32_t passes = 0;
+  };
+
+  VkDevice device = VK_NULL_HANDLE;
+  VkQueryPool pool = VK_NULL_HANDLE;
+  PFN_vkCmdWriteTimestamp write_timestamp = nullptr;
+  VkCommandBuffer recording = VK_NULL_HANDLE;  // null while off
+  uint32_t slot = 0;
+  uint32_t count[kSlots] = {};
+  bool complete[kSlots] = {};
+  std::array<std::array<uint32_t, kStamps>, kSlots> size{};  // width << 16 | height
+  std::map<uint32_t, Total> totals;
+  uint32_t frames = 0, cut = 0;
+  uint64_t reported = 0;
+
+  void Begin(const ui::vulkan::VulkanDevice* vulkan_device, VkCommandBuffer command_buffer,
+             uint32_t frame_slot) {
+    recording = VK_NULL_HANDLE;
+    if (!REXCVAR_GET(gta4_gpu_pass_times) || !g_hud_gpu_timer.pool || frame_slot >= kSlots) return;
+    const auto& dfn = vulkan_device->functions();
+    if (device != vulkan_device->device()) {
+      device = vulkan_device->device();
+      pool = VK_NULL_HANDLE;
+      std::fill(std::begin(complete), std::end(complete), false);
+      VkQueryPoolCreateInfo info{};
+      info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+      info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+      info.queryCount = kSlots * kStamps;
+      if (dfn.vkCreateQueryPool(device, &info, nullptr, &pool) != VK_SUCCESS) pool = VK_NULL_HANDLE;
+      write_timestamp = dfn.vkCmdWriteTimestamp;
+    }
+    if (!pool) return;
+    slot = frame_slot;
+    // The slot's previous submission has completed by the time it is reused.
+    if (complete[slot]) {
+      std::array<uint64_t, kStamps> stamps{};
+      const uint32_t passes = count[slot];
+      if (dfn.vkGetQueryPoolResults(device, pool, slot * kStamps, passes + 1,
+                                    (passes + 1) * sizeof(uint64_t), stamps.data(),
+                                    sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        for (uint32_t i = 0; i < passes; ++i) {
+          Total& total = totals[size[slot][i]];
+          total.ns += uint64_t(double((stamps[i + 1] - stamps[i]) & g_hud_gpu_timer.mask) *
+                               g_hud_gpu_timer.period_ns);
+          ++total.passes;
+        }
+        ++frames;
+      }
+    }
+    Report();
+    complete[slot] = false;
+    count[slot] = 0;
+    dfn.vkCmdResetQueryPool(command_buffer, pool, slot * kStamps, kStamps);
+    recording = command_buffer;
+    Mark(command_buffer, 0);  // the work before the first pass
+  }
+
+  void Mark(VkCommandBuffer command_buffer, uint32_t pass) {
+    if (!recording || command_buffer != recording) return;
+    if (count[slot] >= kStamps - 1) {  // the last stamp is End's
+      ++cut;
+      return;
+    }
+    write_timestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool,
+                    slot * kStamps + count[slot]);
+    size[slot][count[slot]++] = pass;
+  }
+
+  void End(VkCommandBuffer command_buffer) {
+    if (!recording || command_buffer != recording) return;
+    write_timestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool,
+                    slot * kStamps + count[slot]);
+    complete[slot] = true;
+    recording = VK_NULL_HANDLE;
+  }
+
+  void Report() {
+    const uint64_t now = FrameTimelineNow();
+    if (!reported) reported = now;
+    if (!frames || now - reported < 10'000'000'000ull) return;
+    std::vector<std::pair<uint32_t, Total>> sorted(totals.begin(), totals.end());
+    std::sort(sorted.begin(), sorted.end(),
+              [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
+    uint64_t all = 0;
+    for (const auto& entry : sorted) all += entry.second.ns;
+    std::string line = fmt::format("gpu-passes: {:.1f} ms a frame over {} frames:",
+                                   double(all) / frames / 1e6, frames);
+    uint64_t rest = 0;
+    for (size_t i = 0; i < sorted.size(); ++i) {
+      if (i >= 8) {
+        rest += sorted[i].second.ns;
+        continue;
+      }
+      const uint32_t width = sorted[i].first >> 16, height = sorted[i].first & 0xFFFF;
+      const std::string name =
+          !sorted[i].first ? std::string("before the first pass")
+                           : fmt::format("{}x{}{}", width, height,
+                                         width == height && width >= 512 ? " (sun shadows)" : "");
+      line += fmt::format(" | {} {:.1f} ms in {:.1f} passes", name,
+                          double(sorted[i].second.ns) / frames / 1e6,
+                          double(sorted[i].second.passes) / frames);
+    }
+    line += fmt::format(" | other {:.1f} ms", double(rest) / frames / 1e6);
+    if (cut) line += fmt::format(" | {} passes not timed", cut);
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "%s", line.c_str());
+    totals.clear();
+    frames = cut = 0;
+    reported = now;
+  }
+};
+HudPassTimer g_hud_pass_timer;
+
+void HudPassMark(VkCommandBuffer command_buffer, const VkRenderingInfo& rendering) {
+  g_hud_pass_timer.Mark(command_buffer, rendering.renderArea.extent.width << 16 |
+                                            (rendering.renderArea.extent.height & 0xFFFF));
+}
+#else
+void HudPassMark(VkCommandBuffer, const VkRenderingInfo&) {}
 #endif
 
 // Draws whose constants came from the worker ring, and those that did not.
@@ -25783,6 +25913,7 @@ bool Gta4NativeGraphicsSystem::RecordPackedDepthAlias(
   rendering.colorAttachmentCount = 1;
   rendering.pColorAttachments = &attachment;
   gpu_labels::BeginRendering(vulkan_device, command_buffer, rendering, __func__, diagnostic_submitted_frame_, diagnostic_command_index_);
+  HudPassMark(command_buffer, rendering);
   profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering); });
   const VkViewport viewport{0.0f, 0.0f, float(destination.width), float(destination.height), 0.0f, 1.0f};
   const VkRect2D scissor{{0, 0}, {destination.width, destination.height}};
@@ -26052,6 +26183,7 @@ bool Gta4NativeGraphicsSystem::RecordResolveConversion(
   rendering_info.colorAttachmentCount = hdr_mirror ? 2 : 1;
   rendering_info.pColorAttachments = color_attachments.data();
   gpu_labels::BeginRendering(vulkan_device, command_buffer, rendering_info, __func__, diagnostic_submitted_frame_, diagnostic_command_index_);
+  HudPassMark(command_buffer, rendering_info);
   profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
   VkViewport viewport{};
   viewport.width = float(mip_width);
@@ -26578,6 +26710,7 @@ bool Gta4NativeGraphicsSystem::RecordDepthResolveConversion(
       rendering_info.pDepthAttachment = &depth_attachment;
       rendering_info.pStencilAttachment = &stencil_attachment;
       gpu_labels::BeginRendering(vulkan_device, command_buffer, rendering_info, __func__, diagnostic_submitted_frame_, diagnostic_command_index_);
+      HudPassMark(command_buffer, rendering_info);
       profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
       profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdEndRendering(command_buffer); });
       gpu_labels::End(vulkan_device, command_buffer);
@@ -26730,6 +26863,7 @@ bool Gta4NativeGraphicsSystem::RecordDepthResolveConversion(
   rendering_info.layerCount = 1;
   rendering_info.pDepthAttachment = &depth_attachment;
   gpu_labels::BeginRendering(vulkan_device, command_buffer, rendering_info, __func__, diagnostic_submitted_frame_, diagnostic_command_index_);
+  HudPassMark(command_buffer, rendering_info);
   profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
   VkViewport viewport{};
   viewport.width = float(mip_width);
@@ -27036,6 +27170,7 @@ bool Gta4NativeGraphicsSystem::RecordSurfaceMaterialization(
   rendering_info.colorAttachmentCount = 1;
   rendering_info.pColorAttachments = &attachment;
   gpu_labels::BeginRendering(vulkan_device, command_buffer, rendering_info, __func__, diagnostic_submitted_frame_, diagnostic_command_index_);
+  HudPassMark(command_buffer, rendering_info);
   profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
   VkViewport viewport{};
   viewport.width = float(destination.width);
@@ -27379,6 +27514,7 @@ bool Gta4NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command
     rendering_info.pDepthAttachment = &depth_attachment;
     rendering_info.pStencilAttachment = &stencil_attachment;
     gpu_labels::BeginRendering(vulkan_device, command_buffer, rendering_info, __func__, diagnostic_submitted_frame_, diagnostic_command_index_);
+    HudPassMark(command_buffer, rendering_info);
     profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
     VkViewport viewport{};
     viewport.width = float(destination->width);
@@ -27581,6 +27717,7 @@ bool Gta4NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command
     stencil_rendering.layerCount = 1;
     stencil_rendering.pStencilAttachment = &stencil_initialization;
     gpu_labels::BeginRendering(vulkan_device, command_buffer, stencil_rendering, __func__, diagnostic_submitted_frame_, diagnostic_command_index_);
+    HudPassMark(command_buffer, stencil_rendering);
     profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &stencil_rendering); });
     profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdEndRendering(command_buffer); });
     gpu_labels::End(vulkan_device, command_buffer);
@@ -28007,6 +28144,7 @@ bool Gta4NativeGraphicsSystem::RecordResolveClears(VkCommandBuffer command_buffe
     SetNativeRenderingAttachmentBindings(rendering_info, surface->aspect, attachment,
                                          stencil_attachment);
     gpu_labels::BeginRendering(vulkan_provider->vulkan_device(), command_buffer, rendering_info, __func__, diagnostic_submitted_frame_, diagnostic_command_index_);
+    HudPassMark(command_buffer, rendering_info);
     profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
 
     if (primary_plan.explicit_clear) {
@@ -29135,6 +29273,7 @@ bool Gta4NativeGraphicsSystem::RecordPresent(
       rendering_info.colorAttachmentCount = 1;
       rendering_info.pColorAttachments = &color_attachment;
       gpu_labels::BeginRendering(vulkan_device, command_buffer, rendering_info, __func__, diagnostic_submitted_frame_, diagnostic_command_index_);
+      HudPassMark(command_buffer, rendering_info);
       profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
       VkViewport viewport{};
       viewport.width = float(presenter_width);
@@ -35391,6 +35530,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         ++g_light_reuse_failures[16 + key];
       }
       gpu_labels::BeginSceneScope(vulkan_provider->vulkan_device(), command_buffer, rendering_info, native_gpu_scope_summary_, submitted_frame, uint32_t(command_index));
+      HudPassMark(command_buffer, rendering_info);
       profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
       // A load-op clear is itself a complete attachment write. Record it
       // immediately so a later scope break in the same reflection capture may
@@ -35470,6 +35610,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         depth_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         stencil_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         gpu_labels::BeginSceneScope(vulkan_provider->vulkan_device(), command_buffer, rendering_info, native_gpu_scope_summary_, submitted_frame, uint32_t(command_index));
+        HudPassMark(command_buffer, rendering_info);
         profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { return dfn.vkCmdBeginRendering(command_buffer, &rendering_info); });
       }
       rendering = true;
@@ -37866,6 +38007,7 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
         native_command_recording_started = true;
 #if REX_PLATFORM_ANDROID
         g_hud_gpu_timer.Begin(vulkan_device, command_buffer_, active_frame_slot_);
+        g_hud_pass_timer.Begin(vulkan_device, command_buffer_, active_frame_slot_);
         if (REXCVAR_GET(gta4_pipeline_stats) && !pipeline_stats_attempted_) {
           pipeline_stats_attempted_ = true;
           g_capture_pipeline_statistics.store(true, std::memory_order_relaxed);
@@ -38078,6 +38220,7 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
         }
 #if REX_PLATFORM_ANDROID
         gpu_counters_.EndFrame(command_buffer_, active_frame_slot_);
+        g_hud_pass_timer.End(command_buffer_);
         g_hud_gpu_timer.End(vulkan_device, command_buffer_, active_frame_slot_);
 #endif
         const VkResult end_result = profile::CpuCall(profile::CpuOp::kDriverEnd, [&] { return dfn.vkEndCommandBuffer(command_buffer_); });

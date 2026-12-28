@@ -231,3 +231,21 @@ Scenes and temperature were not controlled. FPS is the mean of the HUD lines.
   known; decoding accounts for only part of it.
 - The `liberty-pgo` zips sent with these logs hold the old recordings again. No
   new profile data is needed.
+
+## GPU test switches (2026-12-28)
+
+New phone logs (APK from run 52115544021, 1066x480): GPU about 40 ms in gameplay; the sun shadow
+pass (640x640) has roughly a third to a half of the draws. The GPU time did not fall at the higher
+resolution compared with the older 800x360 log, but the scenes and builds differ.
+
+Three launcher switches, **all off by default**, none tested on the phone:
+
+| Switch | Argument | Note |
+|---|---|---|
+| GPU time report | `gta4_gpu_pass_times` | logs `gpu-passes:` every 10 s, per render pass size; approximate on a tile-based GPU |
+| Fast shader math (test) | `gta4_native_fs_relaxed_precision` | existing experimental option; watch light and shadows |
+| Fewer small shadows (test) | `gta4_native_shadow_min_indices=1000` | 300 otherwise; fewer small objects cast shadows |
+
+Test: same place and route, turn on "GPU time report" for every run, add one other switch per run,
+and compare the `gpu-passes:` lines and FPS. The pass timer's logic was compiled and simulated on a
+PC with stand-ins for Vulkan.

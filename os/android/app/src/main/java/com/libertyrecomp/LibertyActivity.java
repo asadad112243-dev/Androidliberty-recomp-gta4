@@ -119,6 +119,17 @@ public class LibertyActivity extends SDLActivity {
     private static final String[] SMALL_SHADOW_MAP = {"--gta4_shadow_map_base_size=128"};
     /** No shadows for tiny objects. */
     private static final String[] SMALL_SHADOW_CASTERS = {"--gta4_native_shadow_min_indices=300"};
+    /** Launcher "GPU time report": see gta4_gpu_pass_times. */
+    static final String EXTRA_GPU_TIMES = "perf_gpu_times";
+    private static final String[] GPU_TIMES_ARGUMENTS = {"--gta4_gpu_pass_times=true"};
+    /** Launcher "Fast shader math": see gta4_native_fs_relaxed_precision. */
+    static final String EXTRA_FAST_MATH = "perf_fast_math";
+    private static final String[] FAST_MATH_ARGUMENTS = {
+            "--gta4_native_fs_relaxed_precision=true"};
+    /** Launcher "Fewer small shadows": see gta4_native_shadow_min_indices. */
+    static final String EXTRA_FEWER_SHADOWS = "perf_fewer_shadows";
+    private static final String[] FEWER_SHADOWS_ARGUMENTS = {
+            "--gta4_native_shadow_min_indices=1000"};
     /** Launcher "Half-rate sun shadows": see gta4_native_shadow_interval. */
     static final String EXTRA_SHADOWS_HALF_RATE = "perf_shadows_half_rate";
     /** Launcher "Skip unused copies": see gta4_native_lazy_resolves. */
@@ -379,6 +390,16 @@ public class LibertyActivity extends SDLActivity {
             // A size from args.txt or the Display menu wins: the launch argument
             // would beat both, and the menu would then save 128 over it.
             if (!hasOwnShadowSize(arguments)) override(arguments, SMALL_SHADOW_MAP);
+        }
+        if (intent.getBooleanExtra(EXTRA_GPU_TIMES, false)) {
+            override(arguments, GPU_TIMES_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_FAST_MATH, false)) {
+            override(arguments, FAST_MATH_ARGUMENTS);
+        }
+        // After the small shadows above, which set a lower limit.
+        if (intent.getBooleanExtra(EXTRA_FEWER_SHADOWS, false)) {
+            override(arguments, FEWER_SHADOWS_ARGUMENTS);
         }
         // Last, so it wins over args.txt and the choices above.
         if (intent.getBooleanExtra(EXTRA_MAX_FPS, false)) {
@@ -789,6 +810,10 @@ public class LibertyActivity extends SDLActivity {
             // outlast "Full quality shadows".
             "gta4_shadow_map_base_size = 128",
             "gta4_native_shadow_min_indices = 300",
+            // The GPU test switches, so that they go off with the switch.
+            "gta4_native_shadow_min_indices = 1000",
+            "gta4_native_fs_relaxed_precision = true",
+            "gta4_gpu_pass_times = true",
     };
 
     /**
