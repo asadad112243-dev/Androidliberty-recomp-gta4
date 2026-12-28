@@ -314,3 +314,20 @@ threads. The edited functions lose their PGO counts if they are in a profiled li
   saved in native.toml by the Display menu).
 - Files: `graphics_system.cpp` (HudPassTimer), `LibertyActivity.java` (logSettings). The APK
   signing setup was not changed. Timer logic checked on a PC with stand-ins for Vulkan.
+
+### Phone results: max vs lowest graphics (2026-12-28 14:38-14:47)
+
+Both logs are from the **older** APK (run 52208505813: no `gpu-work:` or `launch-args:` lines,
+pass-end lines L32660/L35250), so the split by kind of work is still not measured.
+
+| Gameplay | Max graphics | Lowest graphics |
+|---|---|---|
+| Frames per second | about 13-17 | about 17-25 |
+| GPU time per frame | 57-67 ms | 38-42 ms |
+| Main picture | 1200x540, 36-41 ms | 1066x480, 29-33 ms |
+| Sun shadows | 1280x1280, 12-18 ms | 640x640, 1.5-1.8 ms |
+
+- Full-size shadows are expensive. The earlier "shadows are a small part" applies only to the
+  small shadow setting.
+- "360p picture" was not on in the lowest run. The two runs differ in more than one setting, so
+  they do not show how much resolution alone matters.
