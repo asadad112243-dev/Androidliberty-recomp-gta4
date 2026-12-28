@@ -354,3 +354,17 @@ pass-end lines L32660/L35250), so the split by kind of work is still not measure
   copies per frame. Why the conversions are needed is not known yet;
   `gta4_native_resolve_kind_report` would list them. `gta4_native_resolve_swap` (off) is an
   existing shortcut for some resolve copies; it has not been tried on this phone.
+
+### Copy steps (2026-12-28, not tested on the phone)
+
+- The user tried 360p picture with Full quality shadows off and reported an average frame time of
+  about 31-40 ms (no log of that run).
+- Read `RecordResolve` / `RecordResolveConversion`: the conversion pass already skips loading the
+  old picture on a full overwrite. No unneeded conversion was found by reading the code.
+- New launcher switch "Swap instead of copy (test)" (default off) sets
+  `gta4_native_resolve_swap=true`, an existing shortcut that had never been used in the Android
+  profile. It can only remove whole-surface copies, not conversion passes. Check
+  `resolve-swaps=` and `swap-rejects/frame:` in the log to see whether it does anything.
+- "GPU time report" now also sets `gta4_native_resolve_kind_report=true` (`resolve-kinds:` lines:
+  operation, size, formats, samples and the reason bits for the shader path).
+- Files: `LauncherActivity.java`, `LibertyActivity.java`. Signing setup unchanged.

@@ -323,6 +323,12 @@ public class LauncherActivity extends Activity {
         fewerShadows.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_FEWER_SHADOWS, on).apply());
         left.addView(fewerShadows, matchWrap(dp(4)));
+        android.widget.CheckBox swapPictures = styledCheck("Swap instead of copy (test)",
+                "May be faster. Untick it if the picture looks wrong.",
+                perf.getBoolean(PERF_SWAP_PICTURES, false));
+        swapPictures.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_SWAP_PICTURES, on).apply());
+        left.addView(swapPictures, matchWrap(dp(4)));
         android.widget.CheckBox oldSound = styledCheck("Old sound decoding",
                 "Undoes the newest sound change. Use it to compare.",
                 perf.getBoolean(PERF_OLD_SOUND, false));
@@ -1197,6 +1203,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_GPU_TIMES = "gpu_times";
     private static final String PERF_FAST_MATH = "fast_math";
     private static final String PERF_FEWER_SHADOWS = "fewer_shadows";
+    private static final String PERF_SWAP_PICTURES = "swap_pictures";
     private static final String PERF_SOUND_FAST_CORES = "sound_fast_cores";
     private static final String PERF_SOUND_BUFFER = "sound_buffer";
     private static final int[] SOUND_BUFFERS = {0, 32, 40, 48, 64};
@@ -1419,6 +1426,8 @@ public class LauncherActivity extends Activity {
                         perf.getBoolean(PERF_GPU_TIMES, false));
                 intent.putExtra(LibertyActivity.EXTRA_FAST_MATH,
                         perf.getBoolean(PERF_FAST_MATH, false));
+                intent.putExtra(LibertyActivity.EXTRA_SWAP_PICTURES,
+                        perf.getBoolean(PERF_SWAP_PICTURES, false));
                 intent.putExtra(LibertyActivity.EXTRA_FEWER_SHADOWS,
                         perf.getBoolean(PERF_FEWER_SHADOWS, false));
                 intent.putExtra(LibertyActivity.EXTRA_TINY_PICTURE,

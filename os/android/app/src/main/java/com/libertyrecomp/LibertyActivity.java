@@ -121,7 +121,12 @@ public class LibertyActivity extends SDLActivity {
     private static final String[] SMALL_SHADOW_CASTERS = {"--gta4_native_shadow_min_indices=300"};
     /** Launcher "GPU time report": see gta4_gpu_pass_times. */
     static final String EXTRA_GPU_TIMES = "perf_gpu_times";
-    private static final String[] GPU_TIMES_ARGUMENTS = {"--gta4_gpu_pass_times=true"};
+    private static final String[] GPU_TIMES_ARGUMENTS = {"--gta4_gpu_pass_times=true",
+            // Which picture copies need a conversion pass, and why.
+            "--gta4_native_resolve_kind_report=true"};
+    /** Launcher "Swap instead of copy": see gta4_native_resolve_swap. */
+    static final String EXTRA_SWAP_PICTURES = "perf_swap_pictures";
+    private static final String[] SWAP_PICTURES_ARGUMENTS = {"--gta4_native_resolve_swap=true"};
     /** Launcher "Fast shader math": see gta4_native_fs_relaxed_precision. */
     static final String EXTRA_FAST_MATH = "perf_fast_math";
     private static final String[] FAST_MATH_ARGUMENTS = {
@@ -393,6 +398,9 @@ public class LibertyActivity extends SDLActivity {
         }
         if (intent.getBooleanExtra(EXTRA_GPU_TIMES, false)) {
             override(arguments, GPU_TIMES_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_SWAP_PICTURES, false)) {
+            override(arguments, SWAP_PICTURES_ARGUMENTS);
         }
         if (intent.getBooleanExtra(EXTRA_FAST_MATH, false)) {
             override(arguments, FAST_MATH_ARGUMENTS);
@@ -831,6 +839,8 @@ public class LibertyActivity extends SDLActivity {
             "gta4_native_shadow_min_indices = 1000",
             "gta4_native_fs_relaxed_precision = true",
             "gta4_gpu_pass_times = true",
+            "gta4_native_resolve_kind_report = true",
+            "gta4_native_resolve_swap = true",
     };
 
     /**
