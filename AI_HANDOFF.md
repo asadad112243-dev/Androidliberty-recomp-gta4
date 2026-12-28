@@ -331,3 +331,26 @@ pass-end lines L32660/L35250), so the split by kind of work is still not measure
   small shadow setting.
 - "360p picture" was not on in the lowest run. The two runs differ in more than one setting, so
   they do not show how much resolution alone matters.
+
+### Phone results with `gpu-work:` (2026-12-28 15:02-15:11, run 52247911802)
+
+| Gameplay | Log 150222 | Log 150854 |
+|---|---|---|
+| Picture | 1066x480 (cap 480) | 800x360 (360p picture) |
+| Sun shadows | 640x640, 1.6-1.8 ms | 1280x1280, 11.5-16 ms |
+| Frames per second | about 17-25 | about 14-22 |
+| GPU time per frame | 40-43 ms | 40-46 ms |
+| Main picture | 31-34 ms | 19-25 ms |
+| of which `copies` | 9.3 ms, 16 passes | 6.3 ms, 16 passes |
+| of which `postfx` | 2.4 ms | 1.5 ms |
+| of which `unmarked` | 19-22 ms | 11-16 ms |
+
+- The lower resolution clearly lowers the main picture time, so it is mostly pixel-bound.
+- 360p together with small shadows has not been run. Adding the parts gives about 31 ms of GPU
+  time (an estimate).
+- The game's phase markers cover little of the frame: world and lights are both `unmarked`.
+- Next target: the copy and helper passes. `resolves/frame` shows 12 conversion draws
+  (`RecordResolveConversion`), 4 materialization draws, 5 materialization copies and 15 resolve
+  copies per frame. Why the conversions are needed is not known yet;
+  `gta4_native_resolve_kind_report` would list them. `gta4_native_resolve_swap` (off) is an
+  existing shortcut for some resolve copies; it has not been tried on this phone.
