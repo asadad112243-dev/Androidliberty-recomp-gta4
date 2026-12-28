@@ -665,6 +665,26 @@ uint64_t FrameTimelineNow() {
   return uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
 }
 
+// Where each frame's time goes (launcher "GPU time report"): how long each
+// thread waited for its neighbour, summed until the recorder prints it.
+struct FrameWaits {
+  std::atomic<uint64_t> game_for_renderer{0};  // game thread: the queue is full
+  std::atomic<uint64_t> worker_for_game{0};    // worker: no commands to take
+  std::atomic<uint64_t> worker_for_recorder{0};
+};
+FrameWaits g_frame_waits;
+
+struct FrameWaitSpan {
+  FrameWaitSpan(std::atomic<uint64_t>& into, bool waiting)
+      : total(into),
+        begin(waiting && REXCVAR_GET(gta4_gpu_pass_times) ? FrameTimelineNow() : 0) {}
+  ~FrameWaitSpan() {
+    if (begin) total.fetch_add(FrameTimelineNow() - begin, std::memory_order_relaxed);
+  }
+  std::atomic<uint64_t>& total;
+  const uint64_t begin;
+};
+
 void MarkFrameTimeline(uint32_t frame, FrameTimelineStage stage) {
   if (!frame || !REXCVAR_GET(gta4_native_frame_timeline)) return;
   FrameTimelineEntry& entry = g_frame_timeline[frame % g_frame_timeline.size()];
@@ -979,6 +999,61 @@ struct HudPassTimer {
   }
 };
 HudPassTimer g_hud_pass_timer;
+
+// One line every 10 s: how uneven the frames are and what each thread waited for.
+// Recorder thread only, once per frame; the recorder's own figures are passed in.
+void ReportFrameTime(uint64_t end, uint64_t busy, uint64_t gpu_wait, uint64_t screen,
+                     uint64_t send) {
+  static uint64_t previous = 0, window_start = 0;
+  static uint64_t total = 0, busy_sum = 0, gpu_sum = 0, screen_sum = 0, send_sum = 0;
+  static uint32_t frames = 0, on_time = 0, late = 0;
+  if (!REXCVAR_GET(gta4_gpu_pass_times)) {
+    previous = 0;
+    return;
+  }
+  const auto take = [](std::atomic<uint64_t>& value) {
+    return value.exchange(0, std::memory_order_relaxed);
+  };
+  if (!previous) {
+    previous = window_start = end;
+    total = busy_sum = gpu_sum = screen_sum = send_sum = 0;
+    frames = on_time = late = 0;
+    take(g_frame_waits.game_for_renderer);
+    take(g_frame_waits.worker_for_game);
+    take(g_frame_waits.worker_for_recorder);
+    return;
+  }
+  const uint64_t interval = end - previous;
+  previous = end;
+  total += interval;
+  busy_sum += busy;
+  gpu_sum += gpu_wait;
+  screen_sum += screen;
+  send_sum += send;
+  ++frames;
+  // A 60 Hz screen shows a frame after 33 ms or, when that is missed, 50 ms.
+  if (interval <= 36'000'000) {
+    ++on_time;
+  } else if (interval <= 52'000'000) {
+    ++late;
+  }
+  if (end - window_start < 10'000'000'000ull) return;
+  const auto ms = [](uint64_t ns) { return double(ns) / frames / 1e6; };
+  __android_log_print(
+      ANDROID_LOG_WARN, "LibertyRecomp",
+      "frame-time: %u frames, %.1f ms each; up to 36 ms %.0f%%, 36-52 ms %.0f%%, over %.0f%% | "
+      "draw thread busy %.1f (gpu wait %.1f, screen wait %.1f, send wait %.1f) idle %.1f | "
+      "worker waits: game %.1f, draw thread %.1f | game waits for renderer %.1f | "
+      "frame limit %u",
+      frames, ms(total), 100.0 * on_time / frames, 100.0 * late / frames,
+      100.0 * (frames - on_time - late) / frames, ms(busy_sum), ms(gpu_sum), ms(screen_sum),
+      ms(send_sum), ms(total > busy_sum ? total - busy_sum : 0),
+      ms(take(g_frame_waits.worker_for_game)), ms(take(g_frame_waits.worker_for_recorder)),
+      ms(take(g_frame_waits.game_for_renderer)), rex::cvar::Query<uint32_t>("gta4_frame_limit"));
+  window_start = end;
+  total = busy_sum = gpu_sum = screen_sum = send_sum = 0;
+  frames = on_time = late = 0;
+}
 
 void HudPassMark(VkCommandBuffer command_buffer, const VkRenderingInfo& rendering,
                  uint32_t kind = 0) {
@@ -4364,10 +4439,13 @@ bool Gta4NativeGraphicsSystem::SubmitTitleCommand(uint32_t title_id, uint32_t ab
     std::unique_lock lock = LockWithSpin(render_mutex_);
     const uint64_t queue_lock_end = profile_transport ? profile::CpuTick() : 0;
     producer_waiting_ = render_queue_.size() >= kMaximumQueuedCommands || queued_title_presents_ >= MaxQueuedTitlePresents();
-    render_condition_.wait(lock, [this]() {
-      return !render_worker_running_ ||
-             (render_queue_.size() < kMaximumQueuedCommands && queued_title_presents_ < MaxQueuedTitlePresents());
-    });
+    {
+      const FrameWaitSpan frame_wait(g_frame_waits.game_for_renderer, producer_waiting_);
+      render_condition_.wait(lock, [this]() {
+        return !render_worker_running_ ||
+               (render_queue_.size() < kMaximumQueuedCommands && queued_title_presents_ < MaxQueuedTitlePresents());
+      });
+    }
     const uint64_t backpressure_end = profile_transport ? profile::CpuTick() : 0;
     producer_waiting_ = false;
     if (!render_worker_running_) {
@@ -4576,10 +4654,13 @@ bool Gta4NativeGraphicsSystem::ExecuteTitleCommand(uint32_t title_id, uint32_t a
   {
     std::unique_lock lock = LockWithSpin(render_mutex_);
     producer_waiting_ = render_queue_.size() >= kMaximumQueuedCommands || queued_title_presents_ >= MaxQueuedTitlePresents();
-    render_condition_.wait(lock, [this]() {
-      return !render_worker_running_ ||
-             (render_queue_.size() < kMaximumQueuedCommands && queued_title_presents_ < MaxQueuedTitlePresents());
-    });
+    {
+      const FrameWaitSpan frame_wait(g_frame_waits.game_for_renderer, producer_waiting_);
+      render_condition_.wait(lock, [this]() {
+        return !render_worker_running_ ||
+               (render_queue_.size() < kMaximumQueuedCommands && queued_title_presents_ < MaxQueuedTitlePresents());
+      });
+    }
     producer_waiting_ = false;
     if (!render_worker_running_) {
       return false;
@@ -6924,8 +7005,11 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
         worker_command_cursor_ = 0;
       }
       std::unique_lock lock = LockWithSpin(render_mutex_);
-      render_condition_.wait(
-          lock, [this]() { return !render_worker_running_ || !render_queue_.empty(); });
+      {
+        const FrameWaitSpan frame_wait(g_frame_waits.worker_for_game, render_queue_.empty());
+        render_condition_.wait(
+            lock, [this]() { return !render_worker_running_ || !render_queue_.empty(); });
+      }
       if (render_queue_.empty()) {
         if (!render_worker_running_) break;
         continue;
@@ -7368,7 +7452,10 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
           // Hand the assembled frame to the recorder and start on the next.
           MarkFrameTimeline(present.submitted_frame, kTimelineWorkerPresent);
           const uint64_t handoff_wait_begin = profile::CpuTick();
-          WaitForFrameRecorderIdle();
+          {
+            const FrameWaitSpan frame_wait(g_frame_waits.worker_for_recorder, true);
+            WaitForFrameRecorderIdle();
+          }
           pipeline_present_wait_ticks_ += profile::CpuTick() - handoff_wait_begin;
           MarkFrameTimeline(present.submitted_frame, kTimelineWorkerHandoff);
           SwapAssemblyFrame();
@@ -7893,9 +7980,13 @@ void Gta4NativeGraphicsSystem::FrameRecorderMain() {
       // Blocked time in the presenter, outside the frame's own recording.
       const uint64_t present_blocked = t_hud_present.blocked();
       const uint64_t callback_blocked = t_hud_callback.blocked();
-      screen += present_blocked > callback_blocked ? present_blocked - callback_blocked : 0;
+      const uint64_t screen_blocked =
+          present_blocked > callback_blocked ? present_blocked - callback_blocked : 0;
+      screen += screen_blocked;
       send += t_hud_submit.blocked();
       ++frames;
+      ReportFrameTime(end, end - hud_wall_begin, t_hud_gpu_wait_ns - hud_wait_before,
+                      screen_blocked, t_hud_submit.blocked());
       if (end - window_start >= 1000000000ull) {
         const auto publish = [](const char* name, uint64_t total_ns, uint32_t count) {
           rex::cvar::SetFlagByName(name, std::to_string(total_ns / count / 100000));

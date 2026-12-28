@@ -403,3 +403,14 @@ pass-end lines L32660/L35250), so the split by kind of work is still not measure
   wait 0.2 ms. The 480p run without swap: frame 43.6, GPU 39.4, GPU wait 9.7. So at 360p the GPU
   is no longer the main limit, and the lower GPU time did not raise the frame rate. What limits
   it is not established.
+
+### Frame time report (2026-12-28, not tested on the phone)
+
+- With "GPU time report" on, a `frame-time:` line is logged every 10 s: mean frame interval, share
+  of frames up to 36 ms / 36-52 ms / longer, recorder busy and idle, what GtaWorker waited for, how
+  long the game threads waited for a full queue, and the frame limit.
+- Possible cause of the lost time, not proven: `gta4_frame_limit` defaults to 30 on Android, and a
+  frame that misses a 60 Hz slot waits for the next one. "Don't wait for screen (test)" sets
+  `--gta4_present_mode=mailbox --gta4_frame_limit=0`.
+- Files: `graphics_system.cpp` (FrameWaits, ReportFrameTime). Report logic checked on a PC with
+  stand-ins. Signing setup unchanged.
