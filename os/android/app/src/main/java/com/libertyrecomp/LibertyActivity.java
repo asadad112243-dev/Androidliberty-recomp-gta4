@@ -550,6 +550,9 @@ public class LibertyActivity extends SDLActivity {
             arguments.add("--log_level=info");
             mDebugLogFile = DebugLog.start(dataRoot);
         }
+        // The full sound recording, saved with the report. Empty: none.
+        setenv("LIBERTY_SOUND_LOG", mDebugLogFile != null
+                ? DebugLog.soundFile(mDebugLogFile).getAbsolutePath() : "");
         if (!diagnosticsSet) {
             arguments.add("--diagnostics=true");
             arguments.add("--diagnostics_categories=logging");

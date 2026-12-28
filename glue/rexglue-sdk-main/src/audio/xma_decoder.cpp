@@ -20,6 +20,7 @@
 
 #include <rex/audio/xma/context.h>
 #include <rex/audio/handoff_trace.h>
+#include <rex/audio/sound_log.h>
 #include <rex/audio/wait_trace.h>
 #include <rex/audio/xma/decoder.h>
 #include <rex/cvar.h>
@@ -165,6 +166,7 @@ void XmaDecoder::WorkerThreadMain() {
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "audio-priority %s tid=%d result=%d errno=%d",
                         "xma_decoder.cpp", int(gettid()), result, result ? errno : 0);
   }
+  sound_log::Attach(sound_log::Role::kDecoder);
 #endif
   while (worker_running_) {
     // Process only contexts made ready by a kick instead of scanning all 320
@@ -381,6 +383,9 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
                                  std::chrono::steady_clock::now() - kick_start)
                                  .count();
     g_xma_kick_stats.ns.fetch_add(kick_ns, std::memory_order_relaxed);
+#if defined(__ANDROID__)
+    sound_log::Decode(kick_ns);
+#endif
     uint64_t longest = g_xma_kick_stats.longest_ns.load(std::memory_order_relaxed);
     while (kick_ns > longest && !g_xma_kick_stats.longest_ns.compare_exchange_weak(
                                     longest, kick_ns, std::memory_order_relaxed)) {

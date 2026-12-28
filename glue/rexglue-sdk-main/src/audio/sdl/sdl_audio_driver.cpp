@@ -19,6 +19,7 @@
 #include <rex/audio/conversion.h>
 #include <rex/audio/flags.h>
 #include <rex/audio/sdl/sdl_audio_driver.h>
+#include <rex/audio/sound_log.h>
 #include <rex/cvar.h>
 #include <rex/dbg.h>
 #include <rex/logging.h>
@@ -144,16 +145,17 @@ bool SDLAudioDriver::Initialize() {
     return true;
   }
 
-  if (!SDL_GetAudioDeviceFormat(sdl_device, &obtained_spec, NULL)) {
+  int device_frames = 0;
+  if (!SDL_GetAudioDeviceFormat(sdl_device, &obtained_spec, &device_frames)) {
     REXAPU_WARN("SDL_GetAudioDeviceFormat() failed: {}", SDL_GetError());
     obtained_spec = desired_spec;
   }
 
   REXAPU_INFO(
       "Opened playback stream with {} input channels; device is {} Hz, {} channels, "
-      "format {}",
+      "format {}, takes {} sample frames at a time",
       desired_spec.channels, obtained_spec.freq, obtained_spec.channels,
-      uint32_t(obtained_spec.format));
+      uint32_t(obtained_spec.format), device_frames);
 
   if (!SDL_ResumeAudioStreamDevice(sdl_stream_)) {
     REXAPU_ERROR("SDL_ResumeAudioStreamDevice() failed: {}; using paced silent fallback",
@@ -306,6 +308,9 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
     std::unique_lock<std::mutex> guard(driver->frames_mutex_);
     const auto queued = static_cast<uint32_t>(driver->frames_queued_.size());
     stats.queued.store(queued, std::memory_order_relaxed);
+#if defined(__ANDROID__)
+    sound_log::Output(queued, queued == 0);
+#endif
     if (queued < stats.lowest_queued.load(std::memory_order_relaxed)) {
       stats.lowest_queued.store(queued, std::memory_order_relaxed);
     }

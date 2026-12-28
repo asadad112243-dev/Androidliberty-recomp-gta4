@@ -5,6 +5,7 @@ add_library(rexaudio OBJECT
     
     audio_driver.cpp
     audio_system.cpp
+    sound_log.cpp
     wait_trace.cpp
     xma_context.cpp
     xma_decoder.cpp

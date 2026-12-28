@@ -77,6 +77,8 @@ class FunctionDispatcher : public IModuleRegistrar {
                                uint32_t image_size, bool is_entrypoint = false);
   bool SetFunction(uint32_t guest_address, ::PPCFunc* func) override;
   ::PPCFunc* GetFunction(uint32_t guest_address);
+  // Every registered function as (host code, guest address), to name profile samples.
+  std::vector<std::pair<uintptr_t, uint32_t>> SnapshotHostFunctions();
   bool HasAnyFunctionTable() const { return !module_tables_.empty(); }
   /**
    * caller_address must be inside a registered module, or 0 to mean "host-

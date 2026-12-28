@@ -14,6 +14,7 @@
 #include <android/log.h>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <fcntl.h>
 #include <sched.h>
@@ -29,6 +30,7 @@
 #include <rex/audio/audio_driver.h>
 #include <rex/audio/audio_system.h>
 #include <rex/audio/flags.h>
+#include <rex/audio/sound_log.h>
 #include <rex/audio/wait_trace.h>
 #include <rex/audio/xma/decoder.h>
 #include <rex/dbg.h>
@@ -140,6 +142,7 @@ class MixerTimer {
     waits_.round = [](void* owner, bool begin, int64_t woke) {
       auto* timer = static_cast<MixerTimer*>(owner);
       if (!begin) return timer->End();
+      timer->wake_us_ = woke >= 0 ? uint32_t(woke / 1000) : 0;
       if (woke >= 0) {
         timer->woke_ += woke;
         ++timer->wakes_;
@@ -151,6 +154,7 @@ class MixerTimer {
 
   void Begin() {
     running_ = true;
+    traced_start_ = waits_.traced;
     queued_start_ = QueuedTime();
     getrusage(RUSAGE_THREAD, &usage_start_);
     // The helper is measured from inside its own guest frame.
@@ -167,7 +171,8 @@ class MixerTimer {
     const int64_t now = Now(CLOCK_MONOTONIC);
     // The helper stays traced, to see who ends its idle wait.
     if (!helper_) wait_trace::t_recorder = nullptr;
-    queued_ += QueuedTime() - queued_start_;
+    const int64_t queued = QueuedTime() - queued_start_;
+    queued_ += queued;
     rusage usage{};
     getrusage(RUSAGE_THREAD, &usage);
     gave_up_ += usage.ru_nvcsw - usage_start_.ru_nvcsw;
@@ -177,9 +182,21 @@ class MixerTimer {
     longest_ = std::max(longest_, block);
     // A block holds 256 samples at 48 kHz.
     if (block > 5'333'333) ++late_;
-    cpu_ += Now(CLOCK_THREAD_CPUTIME_ID) - cpu_start_;
+    const int64_t cpu = Now(CLOCK_THREAD_CPUTIME_ID) - cpu_start_;
+    cpu_ += cpu;
     ++blocks_;
     const int core = sched_getcpu();
+    if (sound_log::Active()) {
+      sound_log::Work work;
+      work.start_ns = wall_start_;
+      work.wall_us = uint32_t(block / 1000);
+      work.cpu_us = uint32_t(cpu / 1000);
+      work.queued_us = uint32_t(queued / 1000);
+      work.waited_us = uint32_t((waits_.traced - traced_start_) / 1000);
+      work.wake_us = wake_us_;
+      work.core = core;
+      helper_ ? sound_log::Helper(work) : sound_log::Mixer(work);
+    }
     if (core >= 0 && core < int(cores_.size())) ++cores_[core];
     if (!report_start_) report_start_ = now;
     if (now - report_start_ < 10'000'000'000LL) return;
@@ -305,7 +322,8 @@ class MixerTimer {
   const bool helper_;
   bool running_ = false;
   int64_t woke_ = 0;
-  uint32_t wakes_ = 0;
+  uint32_t wakes_ = 0, wake_us_ = 0;
+  int64_t traced_start_ = 0;
 };
 
 }  // namespace
@@ -318,6 +336,7 @@ void TraceHelper(const uint64_t* guest_lr, const uint64_t* guest_sp, const uint8
   auto* timer = new MixerTimer(true);
   timer->Attach(guest_lr, guest_sp, guest_memory);
   timer->AttachHelper(idle);
+  sound_log::Attach(sound_log::Role::kHelper);
 }
 
 }  // namespace wait_trace
@@ -352,10 +371,22 @@ AudioSystem::~AudioSystem() {
     xma_decoder_->Shutdown();
   }
   handoff::Shutdown();
+#if defined(__ANDROID__)
+  sound_log::Stop();  // its function names come from the dispatcher
+#endif
 }
 
 X_STATUS AudioSystem::Setup(system::KernelState* kernel_state) {
   handoff::Initialize();
+#if defined(__ANDROID__)
+  // Before any sound thread starts. The launcher names the file for "Play (Debug
+  // Log)" runs. Not a cvar: the in-game menu would save it for every later run.
+  if (const char* path = std::getenv("LIBERTY_SOUND_LOG")) {
+    sound_log::Start(path, [dispatcher = function_dispatcher_] {
+      return dispatcher->SnapshotHostFunctions();
+    });
+  }
+#endif
   X_STATUS result = xma_decoder_->Setup(kernel_state);
   if (result) {
     return result;
@@ -402,6 +433,7 @@ void AudioSystem::WorkerThreadMain() {
   {
     const PPCContext* context = worker_thread_->thread_state()->context();
     mixer_timer.Attach(&context->lr, &context->r1.u64, memory()->virtual_membase());
+    sound_log::Attach(sound_log::Role::kMixer);
   }
 #endif
   OutputReporter output_reporter;

@@ -53,6 +53,12 @@ final class DebugLog {
             return null;
         }
         prune(dir);
+        // Only the newest sound recording is kept: each is up to 8 MB.
+        File[] sounds = dir.listFiles((d, n) -> n.startsWith("sound-"));
+        if (sounds != null) {
+            //noinspection ResultOfMethodCallIgnored
+            for (File sound : sounds) sound.delete();
+        }
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
         File file = new File(dir, "debug-" + stamp + ".log");
         try {
@@ -112,6 +118,10 @@ final class DebugLog {
             // logcat moves a full log aside; that older part comes first.
             append(out, new File(newest.getPath() + ".1"));
             append(out, newest);
+            // The sound recording of that run, whole; the older half comes first.
+            File sound = soundFile(newest);
+            append(out, new File(sound.getPath() + ".1"), SOUND_PART_BYTES, 0);
+            append(out, sound, SOUND_PART_BYTES, 0);
             return name;
         } catch (IOException e) {
             Log.e(TAG, "saving the report failed", e);
@@ -120,7 +130,15 @@ final class DebugLog {
         }
     }
 
-    /** Appends a file; of a long one only the start (device, settings) and the end. */
+    /** Where the run that writes this log records its sound (LIBERTY_SOUND_LOG). */
+    static File soundFile(File log) {
+        return new File(log.getParentFile(),
+                log.getName().replaceFirst("^debug-", "sound-").replaceFirst("\\.log$", ".csv"));
+    }
+
+    /** More than the native writer lets one part grow to. */
+    private static final long SOUND_PART_BYTES = 5 * 1024 * 1024;
+
     /** The counters a PGO recording build has written (android_pgo_dump.cpp). */
     static File[] pgoProfiles(Context context) {
         File[] files = new File(context.getFilesDir(), "pgo")
@@ -162,10 +180,15 @@ final class DebugLog {
         return name;
     }
 
+    /** Appends a file; of a long one only the start (device, settings) and the end. */
     private static void append(OutputStream out, File file) throws IOException {
+        append(out, file, 200 * 1024, 1024 * 1024);
+    }
+
+    private static void append(OutputStream out, File file, long head, long tail)
+            throws IOException {
         if (!file.isFile()) return;
         out.write(("\n===== " + file.getName() + " =====\n").getBytes(StandardCharsets.UTF_8));
-        final long head = 200 * 1024, tail = 1024 * 1024;
         try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
             long length = in.length();
             byte[] buffer = new byte[(int) Math.min(length, head + tail)];

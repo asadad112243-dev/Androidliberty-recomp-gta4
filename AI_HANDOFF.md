@@ -414,3 +414,24 @@ pass-end lines L32660/L35250), so the split by kind of work is still not measure
   `--gta4_present_mode=mailbox --gta4_frame_limit=0`.
 - Files: `graphics_system.cpp` (FrameWaits, ReportFrameTime). Report logic checked on a PC with
   stand-ins. Signing setup unchanged.
+
+### Full sound recording (2026-12-28, asked for by the user instead of more small logs)
+
+On by itself in every "Play (Debug Log)" run (nothing to switch on); normal play is
+unaffected. `src/audio/sound_log.cpp`; the launcher passes the file in the
+`LIBERTY_SOUND_LOG` environment variable (not a cvar, so the menu cannot save it).
+
+- CSV rows, appended to the end of the saved debug report (`===== sound-*.csv =====`):
+  `M` every mixer block and `H` every helper round (start, length, CPU, waiting for a
+  core, timed waits, core, wake delay, XMA requests and time), `O` every output block
+  (queued, silent), `F` core speeds every 200 ms. Two parts of at most 4 MB (roughly
+  the last 3-6 minutes).
+- Every 10 s in the log: `sound-mixer:`/`sound-helper:` (average, percentiles, blocks
+  over 5.3 ms), `sound-out:`, `sound-cores:`, `sound-thread:` (CPU share, waiting,
+  allowed cores), `sound-other-threads:` and `sound-cpu <thread> N:` (where the CPU
+  time of the mixer, helper and decoder goes: a 4 ms CPU-time sampler with SIGPROF,
+  named by guest function or library symbol).
+- Cost on the phone is not measured (sampling, a low-priority writer thread, about
+  20 KB/s to storage). Do not compare FPS between a debug-log run and a normal run.
+- Checked: recorder run with fake threads on a PC (address and thread sanitizers);
+  edited files syntax-checked with the Android paths on. Java is compiled only by CI.
