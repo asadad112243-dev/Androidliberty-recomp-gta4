@@ -284,3 +284,21 @@ needs generated headers). No link or Android build.
 
 Known costs: a few timer reads per wait on the mixer thread, one per signal on other
 threads. The edited functions lose their PGO counts if they are in a profiled library.
+
+### Phone results for the switches (2026-12-28, run 52208505813, three logs, 09:30-10:00)
+
+- `gpu-passes:` works. Gameplay GPU time about 36-44 ms per frame. 1066x480: 27-35 ms in 37-44
+  passes. 640x640 sun shadows: 1.2-2.2 ms. 266x120 and 256x256: about 1.5 ms each.
+- Shadows are a small part of GPU time, so the shadow switches cannot change it much.
+- The passes end at two places (`rendering-ends/frame`): resolves (L32660, about 22 per frame) and
+  render target changes (L35250, 16-25 per frame; most common code 025, another color target with
+  the same depth). Light-setup splits (bit 0x100) are not in the top ten, so the existing lighting
+  and depth merges appear to work. No small safe merge was found. **The cost of one pass was not
+  measured**, so do not assume that fewer passes means less GPU time.
+- The user did not like the picture with "Fast shader math": keep it off. No clear GPU time gain
+  was seen. The logs do not record launch arguments, so runs cannot be matched to switches.
+- FPS drop at home (screenshot at 10:02, after the last log ended): 18.7 FPS, frame 53 ms, GPU
+  44 ms. In the logs GPU temperature was at most 49 C and thermal headroom at most 0.56, so heat is
+  not indicated. The cause of the drop is not known.
+- Possible next step (not done): time the 1066x480 work by render phase, behind the existing
+  "GPU time report" switch, and record the active launch arguments in the log.
