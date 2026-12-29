@@ -741,3 +741,57 @@ overlap (each file can start with the previous run), so lines were merged by pro
 - The PGO zips saved 27 Dec 18:16 to 28 Dec 06:50 have identical contents (no new recording).
 - Not reviewed by Agent 1: `a0c1b3d` (GPU test switches). The `GS` line numbers above are from
   `c29701f` and have moved.
+
+## Agent 1, 28 Dec: crash analysis and fix
+
+Asked for by the user ("find out why it crashed"). Touches no audio or renderer code.
+**Not built with the NDK and not run on a phone.**
+
+### 06:46:07 crash (run 064115, APK 52115544021)
+
+Two threads faulted within 1 ms:
+
+- `sub_82958128 > sub_82955F60 > sub_8297CE78 > sub_8296C0C8 > sub_8296BDC0+856`
+- `... > sub_82849940 > sub_8285D368 > sub_8297BFC0 > sub_82978138 > sub_82977FC8+216`
+
+The functions were recompiled here with clang 20 and the committed profile. The phone build uses
+the NDK's clang, so offsets are approximate (a known call site differs by 28 bytes).
+
+- `sub_82977FC8+216` falls on the load of the id at `r4+8` (animation data passed in).
+- `sub_8296BDC0+856` falls among the loads of the animation slot `[owner+160]+52` and what it points
+  to, partly inlined from `sub_82961E88`.
+
+So both threads were reading animation data through a pointer that was no longer good. **Why it goes
+bad is not established** (most consistent: freed or replaced while in use). Checked: the barrier and
+child-guard patches are present in `generated/`; released guest memory stays readable, so this is a
+bad pointer, not a released page.
+
+Not fixed: the 26 Dec traces (`sub_8297AF90+460` at 08:39, `sub_8297CE78+3732` at 22:59). Same
+update path; the second offset is inside a very large function and could not be mapped reliably.
+
+### 26 Dec 19:54 abort (separate crash)
+
+`post_execution()` joins a thread but keeps its handle. Later affinity, priority, suspend or APC
+calls pass it to `pthread_gettid_np`, and Android aborts. The caller was not identified.
+
+### Changes
+
+- `android_stale_object_guard.cpp`: guards for `sub_8296C0C8` and `sub_82977FC8` under the existing
+  `gta4_stale_object_guard` switch. When one trips, that object's animation is not updated that once.
+- Same file: logs `crash-context:` (bad address, guest address, guest registers) for unclaimed
+  faults.
+- `threading_posix.cpp`: thread calls skip finished threads, holding the state lock. A finished
+  thread's id is returned as invalid, not 0 (`setpriority` reads 0 as "the caller").
+
+### Tested
+
+- The real guard file against mock guest memory with ASan/UBSan: 17 cases pass (valid and empty data
+  run the original; null or garbage pointers skip it).
+- Syntax compile: guard file for ARM64 with the real headers; `threading_posix.cpp` in the Android
+  configuration with stub system headers.
+
+### To verify (Agent 2 / user)
+
+1. The APK build passes.
+2. Free play 20 minutes, then check the debug log for `stale-object-guard:` and `crash-context:`.
+3. If it crashes again, send that log. The `crash-context:` lines give the next fix its data.
