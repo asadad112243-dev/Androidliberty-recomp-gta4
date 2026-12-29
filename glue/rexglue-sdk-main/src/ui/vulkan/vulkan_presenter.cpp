@@ -33,6 +33,7 @@
 #include <rex/diagnostics/policy.h>
 #include <rex/diagnostics/gpu_flight_recorder.h>
 #include <rex/logging.h>
+#include <rex/perf/time_report.h>
 #include <rex/math.h>
 #include <rex/platform.h>
 #if REX_PLATFORM_MAC || REX_PLATFORM_GNU_LINUX || REX_PLATFORM_ANDROID
@@ -2013,9 +2014,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   gpu_flight::Record("present.acquire-begin", uint64_t(uintptr_t(paint_context_.swapchain)),
                      current_paint_submission_index, tv_trace_provenance.submitted_frame,
                      uint64_t(uintptr_t(acquire_semaphore)), diagnostic_swapchain_epoch_);
-  VkResult acquire_result = dfn.vkAcquireNextImageKHR(
-      device, paint_context_.swapchain, acquire_timeout_nanoseconds, acquire_semaphore,
-      VK_NULL_HANDLE, &swapchain_image_index);
+  VkResult acquire_result;
+  {
+    const rex::time_report::WaitSpan slept;
+    acquire_result = dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain,
+                                               acquire_timeout_nanoseconds, acquire_semaphore,
+                                               VK_NULL_HANDLE, &swapchain_image_index);
+  }
   gpu_flight::Record("present.acquire-end", uint64_t(uintptr_t(paint_context_.swapchain)),
                      current_paint_submission_index, tv_trace_provenance.submitted_frame,
                      swapchain_image_index, diagnostic_swapchain_epoch_, int32_t(acquire_result));
@@ -2952,6 +2957,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   {
     const VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
+    const rex::time_report::WaitSpan slept;
     present_result = dfn.vkQueuePresentKHR(queue_acquisition.queue(), &present_info);
   }
   if (rex::diagnostics::IsEnabled(rex::diagnostics::Category::kPresenter)) {

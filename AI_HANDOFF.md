@@ -437,3 +437,28 @@ unaffected. `src/audio/sound_log.cpp`; the launcher passes the file in the
   edited files syntax-checked with the Android paths on.
 - CI build of `16d109e` succeeded (run 52304043980), signed with the cached key. **Not yet
   run on the phone**: the next report should end with `===== sound-*.csv =====`.
+
+### Full time report (2026-12-29, asked for by the user instead of more one-off reports)
+
+Launcher switch **"Full time report"** (`--gta4_time_report=true`, also turns on the GPU
+report). Off by default; use it with "Play (Debug Log)". Every 20 s, tag `LibertyTime`:
+
+- graphics chip time, core clock speeds, storage reads and major page faults;
+- each thread: running, **waiting for a free core**, asleep, share on fast cores;
+- processor time by part of the app, and by function (all threads; then `own` and `job`
+  lines for the 8 busiest threads), including translated game functions `sub_8...`;
+- where threads sleep, with the chain of callers.
+
+How: `src/core/time_report_android.cpp` gives every thread a 4 ms CPU-clock timer
+(signal SIGRTMIN+8, so it does not clash with the sound recorder's SIGPROF), walks frame
+pointers, reads `/proc/self/task/*/schedstat`, and times waits with
+`rex::time_report::WaitSpan` (rex::thread waits and sleeps, renderer queue, GPU fence and
+screen waits). Waits elsewhere show as asleep with no place.
+
+`build_native.sh` with `STRIP=1` now uses `--strip-debug` instead of `--strip-unneeded`,
+so function names stay in the libraries (the APK grows).
+
+Checked: the report ran on a PC (x86_64, also with address and undefined-behaviour
+sanitizers) with known busy and sleep times; the new file compiles for aarch64 glibc.
+**Not run on the phone.** Cost on the phone is not measured; do not compare FPS between a
+report run and a normal run.

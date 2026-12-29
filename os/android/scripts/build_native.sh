@@ -110,9 +110,10 @@ for so in "$BUILD_DIR"/glue/gta4-recomp/libmain.so \
           "$REX_OUT_DIR"/librexgpu-*.so "$REX_OUT_DIR"/libSDL3.so; do
   [ -f "$so" ] || continue
   # Packaged unstripped by default so ndk-stack and simpleperf can resolve
-  # frames. STRIP=1 makes a smaller APK.
+  # frames. STRIP=1 makes a smaller APK: it drops the debug information but
+  # keeps the function names, which the full time report reads on the phone.
   if [ "${STRIP:-0}" = "1" ]; then
-    "$NDK_BIN/llvm-strip" --strip-unneeded -o "$JNILIBS/$(basename "$so")" "$so"
+    "$NDK_BIN/llvm-strip" --strip-debug -o "$JNILIBS/$(basename "$so")" "$so"
   else
     cp "$so" "$JNILIBS/"
   fi

@@ -124,6 +124,9 @@ public class LibertyActivity extends SDLActivity {
     private static final String[] GPU_TIMES_ARGUMENTS = {"--gta4_gpu_pass_times=true",
             // Which picture copies need a conversion pass, and why.
             "--gta4_native_resolve_kind_report=true"};
+    /** Launcher "Full time report": see gta4_time_report. Brings the GPU report with it. */
+    static final String EXTRA_TIME_REPORT = "perf_time_report";
+    private static final String[] TIME_REPORT_ARGUMENTS = {"--gta4_time_report=true"};
     /** Launcher "Swap instead of copy": see gta4_native_resolve_swap. */
     static final String EXTRA_SWAP_PICTURES = "perf_swap_pictures";
     private static final String[] SWAP_PICTURES_ARGUMENTS = {"--gta4_native_resolve_swap=true"};
@@ -396,8 +399,12 @@ public class LibertyActivity extends SDLActivity {
             // would beat both, and the menu would then save 128 over it.
             if (!hasOwnShadowSize(arguments)) override(arguments, SMALL_SHADOW_MAP);
         }
-        if (intent.getBooleanExtra(EXTRA_GPU_TIMES, false)) {
+        if (intent.getBooleanExtra(EXTRA_GPU_TIMES, false)
+                || intent.getBooleanExtra(EXTRA_TIME_REPORT, false)) {
             override(arguments, GPU_TIMES_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_TIME_REPORT, false)) {
+            override(arguments, TIME_REPORT_ARGUMENTS);
         }
         if (intent.getBooleanExtra(EXTRA_SWAP_PICTURES, false)) {
             override(arguments, SWAP_PICTURES_ARGUMENTS);
@@ -844,6 +851,7 @@ public class LibertyActivity extends SDLActivity {
             "gta4_gpu_pass_times = true",
             "gta4_native_resolve_kind_report = true",
             "gta4_native_resolve_swap = true",
+            "gta4_time_report = true",
     };
 
     /**

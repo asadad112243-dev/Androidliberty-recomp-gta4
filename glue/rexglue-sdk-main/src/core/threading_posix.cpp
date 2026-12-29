@@ -37,6 +37,7 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #include <rex/assert.h>
 #include <rex/chrono/chrono_steady_cast.h>
 #include <rex/logging.h>
+#include <rex/perf/time_report.h>
 #include <rex/thread/timer_queue.h>
 
 #include <sched.h>
@@ -163,6 +164,7 @@ void SyncMemory() {
 }
 
 void Sleep(std::chrono::microseconds duration) {
+  const rex::time_report::WaitSpan slept;
   timespec rqtp = DurationToTimeSpec(duration);
   timespec rmtp = {};
   auto p_rqtp = &rqtp;
@@ -256,6 +258,7 @@ class PosixConditionBase {
     if (predicate()) {
       executed = true;
     } else {
+      const rex::time_report::WaitSpan slept(timeout != std::chrono::milliseconds::zero());
       if (timeout == std::chrono::milliseconds::max()) {
         cond_.wait(lock, predicate);
         executed = true;  // Did not time out;
@@ -280,6 +283,8 @@ class PosixConditionBase {
       auto result = handles[0]->Wait(timeout);
       return std::make_pair(result, 0);
     }
+
+    const rex::time_report::WaitSpan slept(timeout != std::chrono::milliseconds::zero());
 
     // Every handle wakes this waiter on Signal, so the thread sleeps until a
     // handle changes instead of polling (polling burned whole cores on

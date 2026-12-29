@@ -68,6 +68,7 @@
 #include <xxhash.h>
 
 #include <rex/logging.h>
+#include <rex/perf/time_report.h>
 #include <rex/platform.h>
 #include <rex/cvar.h>
 #include <rex/graphics/gta4_native/options.h>
@@ -676,11 +677,13 @@ FrameWaits g_frame_waits;
 
 struct FrameWaitSpan {
   FrameWaitSpan(std::atomic<uint64_t>& into, bool waiting)
-      : total(into),
+      : slept(waiting),
+        total(into),
         begin(waiting && REXCVAR_GET(gta4_gpu_pass_times) ? FrameTimelineNow() : 0) {}
   ~FrameWaitSpan() {
     if (begin) total.fetch_add(FrameTimelineNow() - begin, std::memory_order_relaxed);
   }
+  const rex::time_report::WaitSpan slept;
   std::atomic<uint64_t>& total;
   const uint64_t begin;
 };
@@ -7774,6 +7777,7 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
 
 void Gta4NativeGraphicsSystem::FinishPresent(NativeCommand& command,
                                              const PresentCommand& present) {
+  rex::time_report::CountFrame();
   const bool published = PublishFrame(present, command.present_source, command.environmental_data);
   {
     std::lock_guard lock(render_mutex_);
@@ -7949,6 +7953,7 @@ void Gta4NativeGraphicsSystem::FrameRecorderMain() {
     std::optional<NativeRecorderJob> job;
     {
       std::unique_lock lock(frame_recorder_mutex_);
+      const rex::time_report::WaitSpan slept(!frame_recorder_job_.has_value());
       frame_recorder_condition_.wait(
           lock, [this]() { return frame_recorder_stop_ || frame_recorder_job_.has_value(); });
       if (!frame_recorder_job_) break;
@@ -10457,7 +10462,10 @@ bool Gta4NativeGraphicsSystem::CompleteNativeFrameSlot(uint32_t slot, uint64_t s
   gpu_flight::Record("native.slot-wait-begin", slot, submission, active_texture_frame_);
   const uint64_t wait_begin = actual_wait_ticks ? rex::chrono::Clock::QueryHostTickCount() : 0;
   const uint64_t hud_wait_begin = FrameTimelineNow();
-  const bool completed = profile::CpuCall(profile::CpuOp::kFenceWait, [&] { return submission_tracker_->AwaitSubmissionCompletion(submission); });
+  const bool completed = profile::CpuCall(profile::CpuOp::kFenceWait, [&] {
+    const rex::time_report::WaitSpan slept;
+    return submission_tracker_->AwaitSubmissionCompletion(submission);
+  });
   t_hud_gpu_wait_ns += FrameTimelineNow() - hud_wait_begin;
   if (actual_wait_ticks) {
     *actual_wait_ticks += rex::chrono::Clock::QueryHostTickCount() - wait_begin;
