@@ -10,7 +10,9 @@
  */
 
 #include <algorithm>
+#include <condition_variable>
 #include <forward_list>
+#include <mutex>
 
 #include <disruptorplus/multi_threaded_claim_strategy.hpp>
 #include <disruptorplus/ring_buffer.hpp>
@@ -18,8 +20,15 @@
 #include <disruptorplus/spin_wait_strategy.hpp>
 
 #include <rex/assert.h>
+#include <rex/cvar.h>
 #include <rex/thread.h>
 #include <rex/thread/timer_queue.h>
+
+// The wait strategy below polls: it wakes about every millisecond even when no
+// timer is due, and asks the system for the core count on every wait. On the
+// phone that was a sixth of a core, all the time.
+REXCVAR_DEFINE_BOOL(gta4_calm_timer_thread, false, "GTA IV/Performance",
+                    "Let the internal timer thread sleep until a timer is due instead of polling");
 
 namespace dp = disruptorplus;
 
@@ -67,9 +76,18 @@ class TimerQueue {
     while (!stop_token.stop_requested()) {
       {
         // Consume new wait items and add them to sorted wait queue
+        auto deadline =
+            wait_queue_.empty() ? clock::time_point::max() : wait_queue_.front()->due_;
+        if (REXCVAR_GET(gta4_calm_timer_thread)) {
+          // Sleep until the next timer or a new item; then only look, not poll.
+          std::unique_lock lock(wake_mutex_);
+          wake_.wait_until(lock, std::min(deadline, clock::now() + std::chrono::seconds(1)),
+                           [this] { return wake_pending_; });
+          wake_pending_ = false;
+          deadline = clock::now();
+        }
         dp::sequence_t available = claim_strategy_.wait_until_published(
-            next_sequence, next_sequence - 1,
-            wait_queue_.empty() ? clock::time_point::max() : wait_queue_.front()->due_);
+            next_sequence, next_sequence - 1, deadline);
 
         // Check for timeout
         if (available != next_sequence - 1) {
@@ -132,6 +150,13 @@ class TimerQueue {
     auto sequence = claim_strategy_.claim_one();
     buffer_[sequence] = std::move(wait_item);
     claim_strategy_.publish(sequence);
+    if (REXCVAR_GET(gta4_calm_timer_thread)) {
+      {
+        std::lock_guard lock(wake_mutex_);
+        wake_pending_ = true;
+      }
+      wake_.notify_one();
+    }
 
     return wait_item_weak;
   }
@@ -149,6 +174,10 @@ class TimerQueue {
   // This is a _sorted_ (ascending due_) list of active timers managed by a
   // dedicated thread
   std::forward_list<std::shared_ptr<WaitItem>> wait_queue_;
+  // For gta4_calm_timer_thread. Declared before the thread, which uses them.
+  std::mutex wake_mutex_;
+  std::condition_variable wake_;
+  bool wake_pending_ = false;
   std::jthread dispatch_thread_;
 };
 

@@ -75,6 +75,7 @@ struct Sample {
 Sample* g_ring = nullptr;
 std::atomic<uint64_t> g_head{0};
 std::atomic<uint32_t> g_frames{0};
+std::atomic<uintptr_t> g_other_sampler{0};  // the sound recording's SIGPROF handler
 pid_t g_pid = 0;
 
 // A realtime signal of its own: thread suspension uses the first few, and the
@@ -110,7 +111,16 @@ int Walk(uintptr_t frame, uintptr_t* pc, int count, int max) {
 void OnSample(int, siginfo_t* info, void* context) {
   if (info->si_code != SI_TIMER || !g_ring) return;
   const int saved_errno = errno;
-  const auto& machine = static_cast<ucontext_t*>(context)->uc_mcontext;
+  const ucontext_t* state = static_cast<ucontext_t*>(context);
+  // Two samplers' timers can run out on the same clock tick. The kernel then
+  // enters the other handler first, and this one interrupts its first
+  // instruction. The code really interrupted is in the context that handler was
+  // given, its third argument.
+  const uintptr_t other = g_other_sampler.load(std::memory_order_relaxed);
+  if (other && uintptr_t(state->uc_mcontext.pc) == other && state->uc_mcontext.regs[2]) {
+    state = reinterpret_cast<const ucontext_t*>(state->uc_mcontext.regs[2]);
+  }
+  const auto& machine = state->uc_mcontext;
   const uint64_t index = g_head.fetch_add(1, std::memory_order_relaxed);
   Sample& sample = g_ring[index % kRing];
   sample.sequence.store(0, std::memory_order_relaxed);
@@ -512,6 +522,8 @@ struct Window {
   std::unordered_map<std::string, uint32_t> own;
   uint32_t kinds[size_t(Kind::kCount)] = {};
   uint32_t samples = 0;
+  double gpu_ms_sum = 0;  // one reading a second
+  uint32_t gpu_reads = 0;
 };
 
 void Print(std::map<pid_t, Thread>& threads, Window& window, CpuSpeed& speed, uint64_t now,
@@ -532,10 +544,9 @@ void Print(std::map<pid_t, Thread>& threads, Window& window, CpuSpeed& speed, ui
   Line("==================== full time report ====================");
   Line("%.1f s, %u frames, %.1f ms each (%.1f fps). Every 'ms' below is per %s.", seconds, frames,
        frames ? seconds * 1000.0 / frames : 0.0, double(frames) / seconds, unit);
-  const std::string gpu = rex::cvar::GetFlagByName("gta4_hud_gpu_busy_x10");
-  if (const long busy = std::strtol(gpu.c_str(), nullptr, 10); busy > 0) {
+  if (window.gpu_reads) {
     Line("graphics chip works %.1f ms per frame (its parts: the gpu-passes and gpu-work lines)",
-         double(busy) / 10.0);
+         window.gpu_ms_sum / window.gpu_reads);
   }
   if (speed.reads) {
     std::string text;
@@ -576,12 +587,15 @@ void Print(std::map<pid_t, Thread>& threads, Window& window, CpuSpeed& speed, ui
                     double(asleep_known[tid]) / 1e6 / per});
   }
   std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.run > b.run; });
-  Line("-- threads: running | waiting for a free core | asleep (of it, place known) | on fast cores");
+  Line("-- threads: running | waiting for a free core | asleep (of it, place known) | on fast cores"
+       " | where it runs most");
   for (const Row& row : rows) {
-    Line("thread %-15s %5d: %6.2f | %5.2f | %6.2f (%6.2f) | %3u%%%s", row.thread->name.c_str(),
+    // Threads often share a name; this says which one this is.
+    const auto most = Top(row.thread->own, 1);
+    Line("thread %-15s %5d: %6.2f | %5.2f | %6.2f (%6.2f) | %3u%% | %s", row.thread->name.c_str(),
          row.tid, row.run, row.wait, row.asleep, std::min(row.known, row.asleep),
          row.thread->samples ? row.thread->fast_samples * 100 / row.thread->samples : 0,
-         row.tid == reporter ? "  (writes this report)" : "");
+         row.tid == reporter ? "writes this report" : most.empty() ? "" : most[0].first.c_str());
   }
   Line("thread and %d small ones together: %.2f running, %.2f waiting for a core", small,
        small_run / per, small_wait / per);
@@ -603,7 +617,7 @@ void Print(std::map<pid_t, Thread>& threads, Window& window, CpuSpeed& speed, ui
   size_t detailed = 0;
   for (const Row& row : rows) {
     const Thread& thread = *row.thread;
-    if (detailed >= 8 || row.run < 0.5 || row.tid == reporter) continue;
+    if (detailed >= 10 || row.run < 0.5 || row.tid == reporter) continue;
     ++detailed;
     Line("-- %s %d: %.2f ms running, %u samples", thread.name.c_str(), row.tid, row.run,
          thread.samples);
@@ -651,6 +665,15 @@ void Print(std::map<pid_t, Thread>& threads, Window& window, CpuSpeed& speed, ui
   Line("==================== end of report ====================");
 }
 
+void FindOtherSampler() {
+  struct sigaction sampler{};
+  if (!sigaction(SIGPROF, nullptr, &sampler) && sampler.sa_handler != SIG_DFL &&
+      sampler.sa_handler != SIG_IGN) {
+    g_other_sampler.store(reinterpret_cast<uintptr_t>(sampler.sa_sigaction),
+                          std::memory_order_relaxed);
+  }
+}
+
 void Report() {
   pthread_setname_np(pthread_self(), "TimeReport");
   const pid_t reporter = pid_t(syscall(SYS_gettid));
@@ -670,6 +693,7 @@ void Report() {
        static_cast<unsigned long long>(kReportNs / 1'000'000'000ull));
   ScanThreads(threads, reporter);
   while (true) {
+    FindOtherSampler();
     usleep(250'000);
     // Name the samples.
     dl_iterate_phdr(AddModule, nullptr);
@@ -718,6 +742,12 @@ void Report() {
     }
     if (++ticks % 4) continue;
     ScanThreads(threads, reporter);
+    if (const long busy = std::strtol(
+            rex::cvar::GetFlagByName("gta4_hud_gpu_busy_x10").c_str(), nullptr, 10);
+        busy > 0) {
+      window.gpu_ms_sum += double(busy) / 10.0;
+      ++window.gpu_reads;
+    }
     for (int i = 0; i < speed.count; ++i) {
       speed.sum_khz[i] +=
           double(ReadNumber("/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", i));
@@ -761,6 +791,7 @@ bool Start() {
   action.sa_sigaction = OnSample;
   sigemptyset(&action.sa_mask);
   if (sigaction(SampleSignal(), &action, nullptr)) return false;
+  FindOtherSampler();
   g_active.store(true, std::memory_order_release);
   std::thread(Report).detach();
   return true;

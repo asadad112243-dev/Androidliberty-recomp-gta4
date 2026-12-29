@@ -462,3 +462,28 @@ Checked: the report ran on a PC (x86_64, also with address and undefined-behavio
 sanitizers) with known busy and sleep times; the new file compiles for aarch64 glibc.
 **Not run on the phone.** Cost on the phone is not measured; do not compare FPS between a
 report run and a normal run.
+
+### First full time report on the phone (2026-12-29, log dcc205b1, 540p)
+
+Three 20 s windows in gameplay (35 / 18 / 11 fps; the first includes loading):
+
+- Graphics chip 49-64 ms a frame in the heavier windows: the main limit at these settings
+  (gpu-passes: 1200x540 35-44 ms, of it copies 11 ms; sun shadows 5-9 ms).
+- Processor full: the busy threads also wait 8-37 ms a frame for a free core. Core speeds
+  stayed at maximum (no throttling).
+- Audio helper (`XThread3A5F2500`, guest 821909D0, XMA decode): about 64% of a core; the
+  sound log of the same run has 750 of 1500 mixer blocks over 5.3 ms and 20.8% silent
+  output blocks. **For the audio work.** The report had shown this thread as
+  `sound_log::OnSample`: an error (two sampling signals on one tick), now fixed.
+- Timer thread (`rex::thread::TimerQueue`, shows as `SDLActivity` because its long name
+  is rejected): constant ~16-17% of a core from polling and core-count lookups.
+- `NativeCommandRetirer`: 12-17 ms a frame freeing commands.
+- Guest render thread: about half its time is our capture code (`SubmitTitleCommand`).
+- Last window: 9993 major page faults (memory short, not proven to be the cause).
+
+Changes after that log (**not run on the phone**):
+- Switch **"Calm timer thread (test)"** (`gta4_calm_timer_thread`, off by default): the
+  timer thread sleeps until the next timer or a new item. PC test: idle 32 ms -> 0.3 ms
+  CPU per 2 s, all one-shot and repeating timers fired.
+- Report: stacked sampling signals handled, graphics chip time averaged over the window,
+  each thread row names the function it runs most, 10 threads detailed.

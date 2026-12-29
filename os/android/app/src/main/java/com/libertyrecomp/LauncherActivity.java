@@ -318,6 +318,12 @@ public class LauncherActivity extends Activity {
         timeReport.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_TIME_REPORT, on).apply());
         left.addView(timeReport, matchWrap(dp(4)));
+        android.widget.CheckBox calmTimer = styledCheck("Calm timer thread (test)",
+                "Stops an internal timer from keeping part of a core busy all the time.",
+                perf.getBoolean(PERF_CALM_TIMER, false));
+        calmTimer.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_CALM_TIMER, on).apply());
+        left.addView(calmTimer, matchWrap(dp(4)));
         android.widget.CheckBox fastMath = styledCheck("Fast shader math (test)",
                 "May be faster. Untick it if light or shadows look wrong.",
                 perf.getBoolean(PERF_FAST_MATH, false));
@@ -1209,6 +1215,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_FULL_SHADOWS = "full_shadows";
     private static final String PERF_GPU_TIMES = "gpu_times";
     private static final String PERF_TIME_REPORT = "time_report";
+    private static final String PERF_CALM_TIMER = "calm_timer";
     private static final String PERF_FAST_MATH = "fast_math";
     private static final String PERF_FEWER_SHADOWS = "fewer_shadows";
     private static final String PERF_SWAP_PICTURES = "swap_pictures";
@@ -1434,6 +1441,8 @@ public class LauncherActivity extends Activity {
                         perf.getBoolean(PERF_GPU_TIMES, false));
                 intent.putExtra(LibertyActivity.EXTRA_TIME_REPORT,
                         perf.getBoolean(PERF_TIME_REPORT, false));
+                intent.putExtra(LibertyActivity.EXTRA_CALM_TIMER,
+                        perf.getBoolean(PERF_CALM_TIMER, false));
                 intent.putExtra(LibertyActivity.EXTRA_FAST_MATH,
                         perf.getBoolean(PERF_FAST_MATH, false));
                 intent.putExtra(LibertyActivity.EXTRA_SWAP_PICTURES,
