@@ -434,4 +434,6 @@ unaffected. `src/audio/sound_log.cpp`; the launcher passes the file in the
 - Cost on the phone is not measured (sampling, a low-priority writer thread, about
   20 KB/s to storage). Do not compare FPS between a debug-log run and a normal run.
 - Checked: recorder run with fake threads on a PC (address and thread sanitizers);
-  edited files syntax-checked with the Android paths on. Java is compiled only by CI.
+  edited files syntax-checked with the Android paths on.
+- CI build of `16d109e` succeeded (run 52304043980), signed with the cached key. **Not yet
+  run on the phone**: the next report should end with `===== sound-*.csv =====`.
