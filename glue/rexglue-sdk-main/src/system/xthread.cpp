@@ -16,6 +16,7 @@
 
 #include <fmt/format.h>
 
+#include <rex/audio/sound_log.h>
 #include <rex/audio/wait_trace.h>
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
@@ -671,10 +672,15 @@ void XThread::Execute() {
   main_fiber_ = rex::thread::Fiber::ConvertCurrentThread();
 
 #if REX_PLATFORM_ANDROID
-  // GTA IV's mixer wakes one helper thread and sleeps until it is done. Time
-  // that thread too (log only). Its idle wait returns to 0x82190A28.
+  // GTA IV's mixer wakes one helper thread, which does most of the sound work,
+  // and sleeps until it is done. The name is how "Sound on fast cores" finds it.
   if (creation_params_.start_address == 0x821909D0) {
-    rex::audio::wait_trace::TraceHelper(&ctx->lr, &ctx->r1.u64, base, 0x82190A28);
+    set_name("Audio Helper");
+    // Time its rounds only while recording: it takes hundreds of locks a round.
+    // Its idle wait returns to 0x82190A28.
+    if (rex::audio::sound_log::Active()) {
+      rex::audio::wait_trace::TraceHelper(&ctx->lr, &ctx->r1.u64, base, 0x82190A28);
+    }
   }
 #endif
 

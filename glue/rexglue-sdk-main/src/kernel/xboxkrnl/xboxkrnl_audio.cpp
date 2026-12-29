@@ -24,6 +24,7 @@
 #include <rex/diagnostics/gta4_transition.h>
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/logging.h>
+#include <rex/platform.h>
 #include <rex/hook.h>
 #include <rex/types.h>
 #include <rex/runtime.h>
@@ -41,10 +42,14 @@ u32 XAudioGetSpeakerConfig_entry(mapped_u32 config_ptr) {
 u32 XAudioGetVoiceCategoryVolumeChangeMask_entry(mapped_void driver_ptr, mapped_u32 out_ptr) {
   assert_true((driver_ptr.guest_address() & 0xFFFF0000) == 0x41550000);
 
+#if !REX_PLATFORM_ANDROID
   {
     rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSleep);
     rex::thread::Sleep(std::chrono::microseconds(1));
   }
+#endif
+  // Not on Android: GTA IV's helper sound thread calls this every round, and on a
+  // busy phone the 1 us sleep lasted 0.24 ms on average, sometimes 5 ms.
 
   // Checking these bits to see if any voice volume changed.
   // I think.

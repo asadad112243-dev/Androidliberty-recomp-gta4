@@ -50,7 +50,7 @@ REXCVAR_DEFINE_UINT32(gta4_thread_pinning, 0, "GTA IV/Performance",
     .range(0, 4);
 
 REXCVAR_DEFINE_BOOL(gta4_audio_big_cores, false, "GTA IV/Performance",
-                    "Keep the sound mixer and decoder threads on the two fast cores");
+                    "Keep the sound mixer, helper and decoder threads on the two fast cores");
 
 namespace {
 
@@ -60,7 +60,7 @@ std::atomic<pid_t> g_frame_thread{0};
 struct ThreadStat {
   std::string name;    // lower case
   bool audio = false;  // a sound thread or realtime: left on every core
-  bool mixer = false;  // the game's mixer or XMA decoder
+  bool mixer = false;  // the game's mixer, its helper or the XMA decoder
   long nice = 0;
   long core = -1;      // the core it last ran on
 };
@@ -83,6 +83,7 @@ ThreadStat ReadThreadStat(pid_t tid) {
   const bool sound = name.find("audio") != std::string::npos ||
                      name.find("xma") != std::string::npos;
   const bool mixer = name.find("audio worker") != std::string::npos ||
+                     name.find("audio helper") != std::string::npos ||
                      name.find("xma") != std::string::npos;
   // Field 19 is nice, 39 the core, 41 the scheduling policy (1 FIFO, 2 RR).
   long nice = 0, policy = 0, core = -1;

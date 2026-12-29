@@ -1058,6 +1058,8 @@ uint32_t xeKeKfAcquireSpinLock(PPCContext* ctx, X_KSPINLOCK* lock, bool change_i
   const uint32_t self = rex::byte_swap(pcr_addr);
   assert_true(lock->prcb_of_owner.value != self);  // self-deadlock detection
   if (rex::thread::atomic_cas(0u, self, &lock->prcb_of_owner.value)) return old_irql;
+  // Only a contended lock is worth timing: the sound threads take hundreds a round.
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSpinLock);
   // Guest spinlocks guard a few dozen instructions, and the owner runs on
   // another core: watching the lock word for a while usually gets it without
   // a trip through the scheduler (sched_yield costs microseconds and can hand
@@ -1158,7 +1160,6 @@ uint32_t xeKeInsertQueueApc(XAPC* apc, uint32_t arg1, uint32_t arg2, uint32_t pr
 
 u32 KfAcquireSpinLock_entry(mapped_u32 lock_ptr) {
   auto lock = reinterpret_cast<X_KSPINLOCK*>(lock_ptr.host_address());
-  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSpinLock);
   return xeKeKfAcquireSpinLock(current_ppc_context(), lock);
 }
 
@@ -1169,7 +1170,6 @@ void KfReleaseSpinLock_entry(mapped_u32 lock_ptr, u32 old_irql) {
 
 void KeAcquireSpinLockAtRaisedIrql_entry(mapped_u32 lock_ptr) {
   auto lock = reinterpret_cast<X_KSPINLOCK*>(lock_ptr.host_address());
-  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSpinLock);
   xeKeKfAcquireSpinLock(current_ppc_context(), lock, false);
 }
 

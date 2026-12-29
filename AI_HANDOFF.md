@@ -487,3 +487,25 @@ Changes after that log (**not run on the phone**):
   CPU per 2 s, all one-shot and repeating timers fired.
 - Report: stacked sampling signals handled, graphics chip time averaged over the window,
   each thread row names the function it runs most, 10 threads detailed.
+
+### First full sound recording: the helper thread was not on the fast cores (2026-12-29)
+
+Log `liberty-debug-20261229-120234` (540p, "Sound on fast cores" on, core speeds at maximum
+in gameplay). In gameplay 15-21% of output blocks silent (30% in the last seconds).
+
+- A mixer block averaged 6-7 ms (budget 5.33), nearly all of it waiting for the helper.
+- Helper rounds: 3.3-4.3 ms CPU plus 1.1-2.8 ms waiting for a core. The pinning switch
+  held only the mixer and decoder (names "Audio Worker"/"XMA"), so about 10-18% of helper
+  rounds ran on an A55: about 7 ms CPU and 9-12 ms wall, against 3.5 and 5-6 ms on an A76.
+- Also: inline XMA decoding inside the round about 1.7 ms; the 1 us sleep in
+  `XAudioGetVoiceCategoryVolumeChangeMask` 0.24 ms a round; the wait logging itself walked
+  the guest stack for hundreds of spin lock takes a round, in normal play too.
+
+Changes (**not run on the phone**):
+- The helper is named "Audio Helper", and "Sound on fast cores" now holds it too.
+- No 1 us sleep on Android.
+- The helper is traced only in debug log runs; spin locks are timed only when contended.
+
+Expected to help but probably not enough alone at 540p: rounds on the fast cores already
+average over 5 ms. Next candidate: the XMA decode cost inside the round. Test with the
+same settings, and compare silent % and FPS.
