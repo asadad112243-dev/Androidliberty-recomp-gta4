@@ -502,6 +502,7 @@ in gameplay). In gameplay 15-21% of output blocks silent (30% in the last second
   the guest stack for hundreds of spin lock takes a round, in normal play too.
 
 Changes (**not run on the phone**):
+- CI build of `9845d94` succeeded (run 52507074022).
 - The helper is named "Audio Helper", and "Sound on fast cores" now holds it too.
 - No 1 us sleep on Android.
 - The helper is traced only in debug log runs; spin locks are timed only when contended.
