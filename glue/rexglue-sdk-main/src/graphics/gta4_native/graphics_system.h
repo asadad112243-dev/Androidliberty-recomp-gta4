@@ -1726,6 +1726,14 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   void FinalizePlannedResolveSwaps();
   void UndoPlannedResolveSwaps();
   std::vector<PlannedResolveSwap> planned_resolve_swaps_;
+  // gta4_native_fragment_only_barriers. The stages that may read a picture once
+  // it is written: the pixel stage only, unless a vertex shader of the recorded
+  // frame reads it.
+  void BeginSampledReadStages(VkCommandBuffer command_buffer);
+  VkPipelineStageFlags SampledReadStages(std::span<const VkImageMemoryBarrier> barriers) const;
+  bool narrow_read_stages_ = false;
+  std::vector<uint64_t> vertex_sampled_textures_;
+  std::vector<uint64_t> previous_vertex_sampled_textures_;
   // Fragment stage for pipelines without a pixel shader but with color
   // attachments: writes nothing, instead of leaving the color undefined.
   VkShaderModule empty_fragment_module_ = VK_NULL_HANDLE;

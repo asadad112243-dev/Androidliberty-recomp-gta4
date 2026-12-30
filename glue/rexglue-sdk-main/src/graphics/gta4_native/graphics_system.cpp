@@ -432,6 +432,10 @@ REXCVAR_DEFINE_BOOL(gta4_pipeline_stats, false, "GTA IV/Diagnostics",
                     "Log driver shader statistics of the most-drawn pipelines (Android)");
 REXCVAR_DEFINE_BOOL(gta4_gpu_counters, false, "GTA IV/Diagnostics",
                     "Sample Adreno hardware counters per frame through VK_KHR_performance_query (Android)");
+REXCVAR_DEFINE_BOOL(
+    gta4_native_fragment_only_barriers, false, "GTA IV/Performance",
+    "Make a written picture wait only the pixel work that reads it, so a tile GPU such as Mali "
+    "can do the next vertex work meanwhile. Pictures that vertex shaders read are unchanged");
 REXCVAR_DEFINE_BOOL(gta4_log_every_rejected_view, false, "GTA IV/Diagnostics",
                     "Log every rejected depth view, not the first eight and each 1024th");
 REXCVAR_DEFINE_BOOL(gta4_gpu_pass_times, false, "GTA IV/Diagnostics",
@@ -1105,6 +1109,8 @@ std::atomic<uint64_t> g_indexed_draws_merged{0};
 std::atomic<uint64_t> g_draw_state_kept{0};
 std::atomic<uint64_t> g_resolve_swaps_planned{0}, g_resolve_swaps_fast{0};
 std::atomic<uint64_t> g_present_from_surface{0};
+std::atomic<uint32_t> g_read_barriers_narrowed{0}, g_read_barriers_kept{0},
+    g_read_barriers_caught_up{0};
 // TEMP: first failing condition of resolve swaps (A2) and surface presents (A11).
 std::array<std::atomic<uint32_t>, 24> g_resolve_swap_rejects{}, g_present_surface_rejects{};
 std::mutex g_resolve_kinds_mutex;
@@ -7590,6 +7596,12 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
                 __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                                     "swap-rejects/frame:%s | present-rejects/frame:%s", a2.c_str(),
                                     a11.c_str());
+                __android_log_print(
+                    ANDROID_LOG_WARN, "LibertyRecomp",
+                    "read-barriers/frame: pixel-only=%.1f vertex-too=%.1f caught-up=%.2f",
+                    g_read_barriers_narrowed.exchange(0) / 120.0,
+                    g_read_barriers_kept.exchange(0) / 120.0,
+                    g_read_barriers_caught_up.exchange(0) / 120.0);
               }
               __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                                   "vertex-cache/frame: eligible draws=%.0f indices=%.0f rejected draws=%.0f indices=%.0f "
@@ -19026,6 +19038,73 @@ bool Gta4NativeGraphicsSystem::AllocateNativeTextureImage(const VkImageCreateInf
   }
 }
 
+VkPipelineStageFlags Gta4NativeGraphicsSystem::SampledReadStages(
+    std::span<const VkImageMemoryBarrier> barriers) const {
+  constexpr VkPipelineStageFlags kAll =
+      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  if (!narrow_read_stages_) return kAll;
+  for (const uint64_t generation : vertex_sampled_textures_) {
+    const auto entry = native_texture_images_.find(generation);
+    if (entry == native_texture_images_.end()) continue;
+    for (const VkImageMemoryBarrier& barrier : barriers) {
+      if (barrier.image == entry->second->resource.image) {
+        ++g_read_barriers_kept;
+        return kAll;
+      }
+    }
+  }
+  ++g_read_barriers_narrowed;
+  return VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+}
+
+void Gta4NativeGraphicsSystem::BeginSampledReadStages(VkCommandBuffer command_buffer) {
+  narrow_read_stages_ = REXCVAR_GET(gta4_native_fragment_only_barriers);
+  if (!narrow_read_stages_) {
+    previous_vertex_sampled_textures_.clear();
+    return;
+  }
+  // The textures a vertex shader of this frame reads. GTA IV's vehicle shaders
+  // read a damage texture there; almost everything else is read by pixels only.
+  vertex_sampled_textures_.clear();
+  for (const NativeCommand& pending : current_frame_) {
+    const NativeShader* shader =
+        pending.pipeline_state ? pending.pipeline_state->vertex_shader_resource : nullptr;
+    if (!shader) continue;
+    for (uint32_t mask = shader->used_texture_mask | shader->override_used_texture_mask; mask;
+         mask &= mask - 1) {
+      const uint32_t stage = uint32_t(std::countr_zero(mask));
+      if (stage >= pending.textures.size()) break;
+      if (!pending.textures[stage]) continue;
+      const uint64_t generation = pending.textures[stage]->generation;
+      if (vertex_sampled_textures_.empty() || vertex_sampled_textures_.back() != generation) {
+        vertex_sampled_textures_.push_back(generation);
+      }
+    }
+  }
+  std::sort(vertex_sampled_textures_.begin(), vertex_sampled_textures_.end());
+  vertex_sampled_textures_.erase(
+      std::unique(vertex_sampled_textures_.begin(), vertex_sampled_textures_.end()),
+      vertex_sampled_textures_.end());
+  // A texture that vertex shaders did not read in the last frame may have been
+  // written with a pixel-only barrier: make all earlier writes visible once.
+  if (!std::includes(previous_vertex_sampled_textures_.begin(),
+                     previous_vertex_sampled_textures_.end(), vertex_sampled_textures_.begin(),
+                     vertex_sampled_textures_.end())) {
+    VkMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    const auto* provider = static_cast<ui::vulkan::VulkanProvider*>(provider_.get());
+    provider->vulkan_device()->functions().vkCmdPipelineBarrier(
+        command_buffer,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    ++g_read_barriers_caught_up;
+  }
+  previous_vertex_sampled_textures_ = vertex_sampled_textures_;
+}
+
 void Gta4NativeGraphicsSystem::FlushTextureUploads(VkCommandBuffer command_buffer,
                                                    NativeTextureUploadBatch& batch) {
   if (batch.empty()) return;
@@ -19034,6 +19113,9 @@ void Gta4NativeGraphicsSystem::FlushTextureUploads(VkCommandBuffer command_buffe
   batch.Flush(
       [&](VkPipelineStageFlags source, VkPipelineStageFlags destination,
           std::span<const VkImageMemoryBarrier> barriers) {
+        if (destination & VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) {
+          destination = SampledReadStages(barriers);
+        }
         profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] {
           (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, source, destination, 0, 0, nullptr,
                                    0, nullptr, uint32_t(barriers.size()), barriers.data());
@@ -26113,7 +26195,7 @@ bool Gta4NativeGraphicsSystem::RecordPackedDepthAlias(
   ready.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   ready.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+      SampledReadStages({&ready, size_t(1)}),
       0, 0, nullptr, 0, nullptr, 1, &ready); });
   source.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   destination.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -26450,7 +26532,7 @@ bool Gta4NativeGraphicsSystem::RecordResolveConversion(
   }
   profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
       command_buffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+      SampledReadStages({destination_barriers.data(), size_t(hdr_mirror ? 2 : 1)}), 0, 0, nullptr, 0,
       nullptr, hdr_mirror ? 2 : 1, destination_barriers.data()); });
   source.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   destination.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -26721,7 +26803,7 @@ void Gta4NativeGraphicsSystem::CompleteProducerDepthResolve(
   auto* vulkan_provider = static_cast<ui::vulkan::VulkanProvider*>(provider_.get());
   vulkan_provider->vulkan_device()->functions().vkCmdPipelineBarrier(
       command_buffer, kNativeDepthStencilResolveStages,
-      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+      SampledReadStages({barriers.data(), size_t(uint32_t(barriers.size()))}),
       0, 0, nullptr, 0, nullptr, uint32_t(barriers.size()), barriers.data());
   producer.source->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   producer.destination->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -26911,7 +26993,7 @@ bool Gta4NativeGraphicsSystem::RecordDepthResolveConversion(
       profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
           command_buffer,
           kNativeDepthStencilResolveStages,
-          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
+          SampledReadStages({read_barriers.data(), size_t(uint32_t(read_barriers.size()))}), 0, 0,
           nullptr, 0, nullptr, uint32_t(read_barriers.size()), read_barriers.data()); });
       source.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
       destination.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -27085,7 +27167,7 @@ bool Gta4NativeGraphicsSystem::RecordDepthResolveConversion(
   profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
       command_buffer,
       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+      SampledReadStages({&destination_barrier, size_t(1)}), 0, 0, nullptr, 0,
       nullptr, 1, &destination_barrier); });
   source.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   destination.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -28541,7 +28623,7 @@ bool Gta4NativeGraphicsSystem::RecordResolve(VkCommandBuffer command_buffer,
           ui::vulkan::util::InitializeSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
       swap_dfn.vkCmdPipelineBarrier(
           command_buffer, synchronization.stages,
-          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
+          SampledReadStages({&barrier, size_t(1)}), 0, 0,
           nullptr, 0, nullptr, 1, &barrier);
       destination->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
       destination->content.CommitResolve(submitted_frame,
@@ -29258,7 +29340,7 @@ bool Gta4NativeGraphicsSystem::RecordResolve(VkCommandBuffer command_buffer,
   destination_barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
       command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+      SampledReadStages({&destination_barrier, size_t(1)}), 0, 0, nullptr, 0,
       nullptr, 1, &destination_barrier); });
   content_source->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   destination->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -29628,7 +29710,7 @@ bool Gta4NativeGraphicsSystem::RecordPresent(
   source_barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
       command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+      SampledReadStages({&source_barrier, size_t(1)}), 0, 0, nullptr, 0,
       nullptr, 1, &source_barrier); });
   source.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   transfer_written = true;
@@ -38308,6 +38390,9 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
             return false;
           }
         }
+        BeginSampledReadStages(command_buffer_);
+        const auto end_sampled_read_stages =
+            MakeScopeExit([this] { narrow_read_stages_ = false; });
         FinalizePlannedResolveSwaps();
         const auto finalize_resolve_swaps = MakeScopeExit([this] { FinalizePlannedResolveSwaps(); });
         const bool textures_prepared = PrepareFrameTextures(command_buffer_, bool(present_source),

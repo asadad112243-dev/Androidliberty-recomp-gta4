@@ -130,6 +130,10 @@ public class LibertyActivity extends SDLActivity {
     /** Launcher "Calm timer thread": see gta4_calm_timer_thread. */
     static final String EXTRA_CALM_TIMER = "perf_calm_timer";
     private static final String[] CALM_TIMER_ARGUMENTS = {"--gta4_calm_timer_thread=true"};
+    /** Launcher "Overlap graphics work": see gta4_native_fragment_only_barriers. */
+    static final String EXTRA_OVERLAP_GPU = "perf_overlap_gpu";
+    private static final String[] OVERLAP_GPU_ARGUMENTS = {
+            "--gta4_native_fragment_only_barriers=true"};
     /** Launcher "Swap instead of copy": see gta4_native_resolve_swap. */
     static final String EXTRA_SWAP_PICTURES = "perf_swap_pictures";
     private static final String[] SWAP_PICTURES_ARGUMENTS = {"--gta4_native_resolve_swap=true"};
@@ -411,6 +415,9 @@ public class LibertyActivity extends SDLActivity {
         }
         if (intent.getBooleanExtra(EXTRA_CALM_TIMER, false)) {
             override(arguments, CALM_TIMER_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_OVERLAP_GPU, false)) {
+            override(arguments, OVERLAP_GPU_ARGUMENTS);
         }
         if (intent.getBooleanExtra(EXTRA_SWAP_PICTURES, false)) {
             override(arguments, SWAP_PICTURES_ARGUMENTS);
@@ -859,6 +866,7 @@ public class LibertyActivity extends SDLActivity {
             "gta4_native_resolve_swap = true",
             "gta4_time_report = true",
             "gta4_calm_timer_thread = true",
+            "gta4_native_fragment_only_barriers = true",
     };
 
     /**

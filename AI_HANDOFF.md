@@ -819,3 +819,23 @@ unreadable item. Why the object goes bad is still not known.
 Syntax-checked only here; not run on a phone.
 
 Build: run 52664989417 on `fdbd609` succeeded (first NDK build of 6e896a2 changes too).
+
+### GPU: pixel-only read barriers, switch "Overlap graphics work" (2026-12-30, **not run on the phone**)
+
+Log of 07:38 (360p, run 52657665155): graphics chip 36-44 ms in gameplay; 800x360 takes
+23-29 ms in 34-43 passes; sun shadows 640x640 5-6 ms; 256x256 2.4-2.8 ms; copies 6.6 ms
+in 16 passes. A fit over the windows gives about 0.4 ms a pass and 6 us a draw.
+
+About 30 barriers a frame made a written picture wait for the vertex **and** pixel
+stages. On a tile GPU (Mali) a pixel -> vertex wait stops the next vertex work from
+running beside the painting. With `gta4_native_fragment_only_barriers` (launcher switch,
+off by default) they wait only the pixel stage, except for pictures a vertex shader of
+the frame reads (GTA IV's vehicle shaders read a damage texture, so a per-frame rule
+would never apply). A picture newly read by vertex shaders gets one memory barrier at
+the frame start. Barriers for cleared and newly made images are unchanged.
+
+- Log line `read-barriers/frame: pixel-only= vertex-too= caught-up=` (GPU report on).
+- The gain is **not measured**. Compare the report's total "graphics chip" time and fps
+  with the switch on and off on the same route. Per-pass GPU times overlap with it on.
+- Watch for flicker or wrong pictures (vehicle damage, particles, mirrors, water).
+- No local compile of `graphics_system.cpp` (the build is the compile check).
