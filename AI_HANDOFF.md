@@ -532,3 +532,18 @@ Changes (**not run on the phone**):
   `gta4_log_every_rejected_view=true` logs all.
 - The sound recorder spends about 3 ms a frame in `sound_log::Writer::Name`
   (`dladdr`); not changed here (sound code).
+
+### Phone result of run 52657665155 (2026-12-30 07:30, 540p, about 3 minutes)
+
+Time report, calm timer, swap, lazy resolves and "Sound on fast cores" all on. The user:
+"I think it's better."
+
+- Gameplay 17-24 fps, about 20 on average (12.5 fps in the 540p log of 12-29 14:56, which
+  is not the same route). Several things changed at once, so no one change gets the credit.
+- Sound: 0 silent blocks in 15 of 16 ten-second windows (the first had 1.2%); mixer wait
+  about 3.7 ms a block; the helper ran only on cores 6 and 7.
+- Calm timer works: the timer thread is 1.4-2.3 ms a frame (was 12-14). The report's wait
+  stacks no longer show up (was about 9 ms).
+- Graphics chip 45-48 ms a frame in gameplay, now the main limit. In 1200x540: unmarked
+  draws 20-27 ms, copies about 11 ms in 16 passes, postfx 3 ms.
+- The `liberty-pgo` zip is still the old recording (and arrived cut short).
