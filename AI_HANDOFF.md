@@ -839,3 +839,13 @@ the frame start. Barriers for cleared and newly made images are unchanged.
   with the switch on and off on the same route. Per-pass GPU times overlap with it on.
 - Watch for flicker or wrong pictures (vehicle damage, particles, mirrors, water).
 - No local compile of `graphics_system.cpp` (the build is the compile check).
+
+### Phone result of run 52700513114 (2026-12-30 13:31, 360p, "Overlap graphics work" on)
+
+- The user: nothing flickered or looked wrong. `read-barriers/frame`: about 26 pixel-only,
+  1 vertex-too, caught-up about 0.
+- 15-20 fps (usually 19); graphics chip 34-39 ms (36-44 ms at 07:38 without the switch,
+  other route, so **no gain is proven**). Sound 0% silent.
+- The CPU now limits the frame: the game's render thread runs 37-48 ms and waits 7-12 ms
+  for a core; 17-26 ms of it is in `SubmitTitleCommand` (our copy of each of about 2200
+  commands). `NativeCommandRetirer` takes about 11 ms on another thread.
