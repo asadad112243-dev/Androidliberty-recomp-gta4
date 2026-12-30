@@ -817,3 +817,5 @@ Added guards: `sub_8296E638` and `sub_82477E30` skip a count above 6, `sub_8296B
 unreadable item. Why the object goes bad is still not known.
 
 Syntax-checked only here; not run on a phone.
+
+Build: run 52664989417 on `fdbd609` succeeded (first NDK build of 6e896a2 changes too).
