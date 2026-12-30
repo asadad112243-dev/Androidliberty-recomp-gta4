@@ -78,16 +78,23 @@ class TimerQueue {
         // Consume new wait items and add them to sorted wait queue
         auto deadline =
             wait_queue_.empty() ? clock::time_point::max() : wait_queue_.front()->due_;
+        dp::sequence_t available = next_sequence - 1;
+        bool look = true;
         if (REXCVAR_GET(gta4_calm_timer_thread)) {
-          // Sleep until the next timer or a new item; then only look, not poll.
+          // Sleep until the next timer or a new item. Look at the ring only for
+          // a new item: every look builds a spin_wait, which asks the system
+          // for the core count, and a 1 ms timer wakes this thread all the time.
           std::unique_lock lock(wake_mutex_);
-          wake_.wait_until(lock, std::min(deadline, clock::now() + std::chrono::seconds(1)),
-                           [this] { return wake_pending_; });
+          look = wake_.wait_until(
+              lock, std::min(deadline, clock::now() + std::chrono::seconds(1)),
+              [this] { return wake_pending_; });
           wake_pending_ = false;
           deadline = clock::now();
         }
-        dp::sequence_t available = claim_strategy_.wait_until_published(
-            next_sequence, next_sequence - 1, deadline);
+        if (look) {
+          available = claim_strategy_.wait_until_published(next_sequence, next_sequence - 1,
+                                                           deadline);
+        }
 
         // Check for timeout
         if (available != next_sequence - 1) {
@@ -150,13 +157,12 @@ class TimerQueue {
     auto sequence = claim_strategy_.claim_one();
     buffer_[sequence] = std::move(wait_item);
     claim_strategy_.publish(sequence);
-    if (REXCVAR_GET(gta4_calm_timer_thread)) {
-      {
-        std::lock_guard lock(wake_mutex_);
-        wake_pending_ = true;
-      }
-      wake_.notify_one();
+    // Always told, so that no item queued before the switch was read is missed.
+    {
+      std::lock_guard lock(wake_mutex_);
+      wake_pending_ = true;
     }
+    wake_.notify_one();
 
     return wait_item_weak;
   }

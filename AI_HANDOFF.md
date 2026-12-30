@@ -510,3 +510,25 @@ Changes (**not run on the phone**):
 Expected to help but probably not enough alone at 540p: rounds on the fast cores already
 average over 5 ms. Next candidate: the XMA decode cost inside the round. Test with the
 same settings, and compare silent % and FPS.
+
+### Calm timer and report cost (2026-12-29, logs of 14:11 and 14:56, run 52471829227)
+
+14:11 (360p, time report and calm timer on): 12.7-15.6 fps, graphics chip 46-49 ms
+(800x360 passes 30 ms, sun shadows 8 ms); 3,800-19,000 waits for a memory page from
+storage per 20 s (cause not proven). 14:56 (540p, no report): 12.5 fps, chip 58 ms,
+14% silent sound; 12,092 `placement-view-rejected` lines left only 45 s of log.
+
+- The calm timer switch did not help: the thread still ran 12-14 ms a frame. A short
+  (about 1 ms) timer keeps the loop going, and each turn still looked at the ring, which
+  builds a `spin_wait` and reads the core count from the system.
+- The time report itself cost about 9 ms a frame: it read the stack of every wait
+  through the kernel. The fps of the 14:11 run is lower than without the report.
+
+Changes (**not run on the phone**):
+- Calm timer (same switch): the ring is looked at only after something new was queued.
+  PC test with a 1 ms and a 16 ms timer: 181 ms -> 31 ms CPU per 2 s, all timers fired.
+- Report: a wait reads its own stack directly; new `memory:` line (free, swap, game).
+- `placement-view-rejected` (depth view): first 8 and each 1024th, with a count.
+  `gta4_log_every_rejected_view=true` logs all.
+- The sound recorder spends about 3 ms a frame in `sound_log::Writer::Name`
+  (`dladdr`); not changed here (sound code).

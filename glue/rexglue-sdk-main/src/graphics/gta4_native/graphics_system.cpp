@@ -432,6 +432,8 @@ REXCVAR_DEFINE_BOOL(gta4_pipeline_stats, false, "GTA IV/Diagnostics",
                     "Log driver shader statistics of the most-drawn pipelines (Android)");
 REXCVAR_DEFINE_BOOL(gta4_gpu_counters, false, "GTA IV/Diagnostics",
                     "Sample Adreno hardware counters per frame through VK_KHR_performance_query (Android)");
+REXCVAR_DEFINE_BOOL(gta4_log_every_rejected_view, false, "GTA IV/Diagnostics",
+                    "Log every rejected depth view, not the first eight and each 1024th");
 REXCVAR_DEFINE_BOOL(gta4_gpu_pass_times, false, "GTA IV/Diagnostics",
                     "Log the GPU time of each size of render pass every 10 s (Android)");
 REXCVAR_DEFINE_BOOL(gta4_native_pipelined_recording, true, "GTA IV/Graphics/Native Renderer",
@@ -28113,11 +28115,17 @@ bool Gta4NativeGraphicsSystem::PrepareSurfaceContent(VkCommandBuffer command_buf
     return true;
   }
   if (depth) {
-    REXLOG_ERROR(
-        "gta4-native-cause: point=placement-view-rejected frame={} cmd={} reason=depth-view "
-        "source={:08X} destination={:08X} serial={}",
-        submitted_frame, diagnostic_command_index_, owner->image->descriptor.handle,
-        descriptor.handle, owner->serial);
+    // This repeats for every draw it hits: twelve thousand lines in one 45 s
+    // log, which pushed everything else out of it.
+    static std::atomic<uint64_t> rejected{0};
+    const uint64_t count = rejected.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (count <= 8 || count % 1024 == 0 || REXCVAR_GET(gta4_log_every_rejected_view)) {
+      REXLOG_ERROR(
+          "gta4-native-cause: point=placement-view-rejected frame={} cmd={} reason=depth-view "
+          "source={:08X} destination={:08X} serial={} count={}",
+          submitted_frame, diagnostic_command_index_, owner->image->descriptor.handle,
+          descriptor.handle, owner->serial, count);
+    }
     return false;
   }
   g_materializations[std::min<uint32_t>(materialize_trigger_, 3)].fetch_add(

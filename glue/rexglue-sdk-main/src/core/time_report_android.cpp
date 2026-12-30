@@ -145,6 +145,35 @@ struct WaitSite {
   uint32_t count;
 };
 
+// The chain of the calling thread, read straight from its own stack: a wait is
+// recorded thousands of times a second, and reading through the kernel cost a
+// tenth of a core. A frame outside the stack ends the walk.
+int WalkOwnStack(uintptr_t frame, uintptr_t* pc, int max) {
+  thread_local uintptr_t low = 0, high = 0;
+  if (!high) {
+    pthread_attr_t attributes;
+    void* stack = nullptr;
+    size_t size = 0;
+    if (pthread_getattr_np(pthread_self(), &attributes)) return 0;
+    if (!pthread_attr_getstack(&attributes, &stack, &size)) {
+      low = uintptr_t(stack);
+      high = low + size;
+    }
+    pthread_attr_destroy(&attributes);
+  }
+  // A fiber or signal stack is not this one: those go through the kernel.
+  if (frame < low || frame >= high) return Walk(frame, pc, 0, max);
+  int count = 0;
+  while (count < max && !(frame & 7) && frame >= low && frame + 2 * sizeof(uintptr_t) <= high) {
+    const uintptr_t* record = reinterpret_cast<const uintptr_t*>(frame);
+    if (!record[1]) break;
+    pc[count++] = record[1] & kAddressMask;
+    if (record[0] <= frame) break;
+    frame = record[0];
+  }
+  return count;
+}
+
 std::mutex g_wait_mutex;
 std::unordered_map<uint64_t, WaitSite> g_wait_sites;
 std::unordered_map<int32_t, uint64_t> g_wait_totals;
@@ -558,6 +587,18 @@ void Print(std::map<pid_t, Thread>& threads, Window& window, CpuSpeed& speed, ui
     }
     Line("core speed average/top GHz (* = fast core):%s", text.c_str());
   }
+  if (char text[4096]; ReadText("/proc/meminfo", text, sizeof(text))) {
+    const auto mb = [&text](const char* name) {
+      const char* line = std::strstr(text, name);
+      return line ? std::strtoul(line + std::strlen(name), nullptr, 10) / 1024 : 0ul;
+    };
+    char status[4096];
+    const char* rss =
+        ReadText("/proc/self/status", status, sizeof(status)) ? std::strstr(status, "VmRSS:") : nullptr;
+    Line("memory: phone has %lu MB free for apps, %lu MB free swap; this game holds %lu MB",
+         mb("MemAvailable:"), mb("SwapFree:"),
+         rss ? std::strtoul(rss + 6, nullptr, 10) / 1024 : 0ul);
+  }
   const Disk disk = ReadDisk();
   Line("read from storage %.1f MB, waits for a memory page from storage %llu",
        double(disk.read_bytes - window.disk.read_bytes) / 1048576.0,
@@ -813,10 +854,10 @@ uint64_t WaitBegin() {
 
 void WaitEnd(uint64_t begin) {
   const uint64_t ns = NowNs() - begin;
-  const int32_t tid = int32_t(syscall(SYS_gettid));
+  thread_local const int32_t tid = int32_t(syscall(SYS_gettid));
   WaitSite site{};
   if (ns >= kShortWaitNs) {
-    site.depth = Walk(uintptr_t(__builtin_frame_address(0)), site.pc, 0, kWaitDepth);
+    site.depth = WalkOwnStack(uintptr_t(__builtin_frame_address(0)), site.pc, kWaitDepth);
   }
   uint64_t key = 1469598103934665603ull ^ uint32_t(tid);
   for (int i = 0; i < site.depth; ++i) key = (key ^ site.pc[i]) * 1099511628211ull;
