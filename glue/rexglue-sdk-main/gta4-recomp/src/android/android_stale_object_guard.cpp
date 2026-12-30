@@ -21,8 +21,8 @@
 
 REXCVAR_DEFINE_BOOL(gta4_stale_object_guard, true, "GTA IV/Stability",
                     "Treat an object whose pointers lead to unmapped memory as absent in "
-                    "sub_8296E480, sub_8296E310, sub_8297CE78, sub_82477E30, sub_8296C0C8 and "
-                    "sub_82977FC8 instead of crashing");
+                    "sub_8296E480, sub_8296E310, sub_8297CE78, sub_82477E30, sub_8296C0C8, "
+                    "sub_82977FC8, sub_8296E638 and sub_8296B0E8 instead of crashing");
 
 namespace {
 
@@ -100,6 +100,13 @@ bool AnimationLookupUsable(uint8_t* base, uint32_t out, uint32_t key, uint32_t s
   if (!Readable(sets + 72, 12) || !Readable(REX_LOAD_U32(sets + 72), 6)) return false;
   if (!out) return true;
   return Readable(REX_LOAD_U32(sets + 80), 6) && Readable(key + 8, 2);
+}
+
+// An object's item list: [owner +1184] items of 176 bytes from owner +128, six
+// at most (sub_8296E288 stops adding there). sub_8296E638 and sub_82477E30 loop
+// over that count.
+bool ItemCountUsable(uint8_t* base, uint32_t owner) {
+  return Readable(owner + 1184, 4) && static_cast<int32_t>(REX_LOAD_U32(owner + 1184)) <= 6;
 }
 
 void CountSkip(const char* function) {
@@ -222,7 +229,8 @@ extern "C" void sub_8296E310(PPCContext& ctx, uint8_t* base) {
 // lead to mapped memory is skipped; the next frame walks the table again.
 extern "C" void sub_82477E30(PPCContext& ctx, uint8_t* base) {
   const uint32_t child = ctx.r3.u32;
-  if (!REXCVAR_GET(gta4_stale_object_guard) || Readable(child + 52, 8)) {
+  if (!REXCVAR_GET(gta4_stale_object_guard) ||
+      (Readable(child + 52, 8) && ItemCountUsable(base, child))) {
     __imp__sub_82477E30(ctx, base);
     return;
   }
@@ -259,4 +267,23 @@ extern "C" void sub_82977FC8(PPCContext& ctx, uint8_t* base) {
   }
   CountSkip("sub_82977FC8 bad animation data");
   ctx.r3.u64 = 0;  // What the function returns for a null output.
+}
+
+// On 2026-12-30 07:33 a thread faulted in sub_8296B0E8, called for each list
+// item by sub_8296E638. The likeliest reading is a count that was not a count.
+extern "C" void sub_8296E638(PPCContext& ctx, uint8_t* base) {
+  if (!REXCVAR_GET(gta4_stale_object_guard) || ItemCountUsable(base, ctx.r3.u32)) {
+    __imp__sub_8296E638(ctx, base);
+    return;
+  }
+  CountSkip("sub_8296E638 bad item count");
+}
+
+// One list item. Also covers an item pointer that is bad for another reason.
+extern "C" void sub_8296B0E8(PPCContext& ctx, uint8_t* base) {
+  if (!REXCVAR_GET(gta4_stale_object_guard) || Readable(ctx.r3.u32, 176)) {
+    __imp__sub_8296B0E8(ctx, base);
+    return;
+  }
+  CountSkip("sub_8296B0E8 bad item");
 }

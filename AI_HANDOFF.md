@@ -795,3 +795,25 @@ calls pass it to `pthread_gettid_np`, and Android aborts. The caller was not ide
 1. The APK build passes.
 2. Free play 20 minutes, then check the debug log for `stale-object-guard:` and `crash-context:`.
 3. If it crashes again, send that log. The `crash-context:` lines give the next fix its data.
+
+## 2026-12-30: log 073058 (high-latency sound output, third crash path)
+
+User: "the sound is worse", "fix the crash". Log run: build 032f684, 540p, full time report
+and calm timer on.
+
+Sound. The 9ab8b8f fix did its job here: helper 100% on cores 6-7, no silent block from the
+game's queue in 171 s. The new problem is after that queue. Android gave a high-latency output
+(AudioTrack mAfLatency 256, frameCount 12275; 42 and 2052 on 29 Dec), which asks for 4091
+frames every ~85 ms. SDL's AAudio ring (3 x 960 frames, about two kept ready) gave 11-12
+blocks per request: 138 blocks/s pulled instead of 188. That gap is not counted anywhere.
+Why the route differed (Bluetooth?) is not known; ask the user.
+Fix: `SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES` 2048 on Android unless low-latency audio is on.
+Cost: sound lags up to about 0.1 s more. Check next log: "takes 2048 sample frames at a time"
+and about 188 `O` rows per second.
+
+Crash 07:33:50: `sub_8297CE78 > sub_8296E638 > sub_8296B0E8+108`. Not covered by the guards
+of 6e896a2. Likeliest (not proven): the item count at owner+1184 (six at most) was garbage.
+Added guards: `sub_8296E638` and `sub_82477E30` skip a count above 6, `sub_8296B0E8` skips an
+unreadable item. Why the object goes bad is still not known.
+
+Syntax-checked only here; not run on a phone.

@@ -71,6 +71,15 @@ bool SDLAudioDriver::Initialize() {
   // Set audio category for proper OS audio handling
   SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
   SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, REXCVAR_GET(audio_low_latency) ? "1" : "0");
+#if defined(__ANDROID__)
+  // SDL's AAudio output keeps only about two of its own buffers ready. Android
+  // can ask for 4091 frames at once (seen 2026-12-30, a high-latency output);
+  // with the default 960 frames SDL delivered about 2900 of them and the rest
+  // was a gap, several times a second. Two buffers of 2048 cover the request.
+  if (!REXCVAR_GET(audio_low_latency)) {
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "2048");
+  }
+#endif
 
   // Set app name for audio device identification
   SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING, "rexglue");
