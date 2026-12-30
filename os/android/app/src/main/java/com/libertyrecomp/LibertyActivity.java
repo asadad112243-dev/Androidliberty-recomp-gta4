@@ -134,6 +134,9 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_OVERLAP_GPU = "perf_overlap_gpu";
     private static final String[] OVERLAP_GPU_ARGUMENTS = {
             "--gta4_native_fragment_only_barriers=true"};
+    /** Launcher "Faster draw copy": see gta4_native_fast_draw_copy. */
+    static final String EXTRA_FAST_COPY = "perf_fast_copy";
+    private static final String[] FAST_COPY_ARGUMENTS = {"--gta4_native_fast_draw_copy=true"};
     /** Launcher "Swap instead of copy": see gta4_native_resolve_swap. */
     static final String EXTRA_SWAP_PICTURES = "perf_swap_pictures";
     private static final String[] SWAP_PICTURES_ARGUMENTS = {"--gta4_native_resolve_swap=true"};
@@ -418,6 +421,9 @@ public class LibertyActivity extends SDLActivity {
         }
         if (intent.getBooleanExtra(EXTRA_OVERLAP_GPU, false)) {
             override(arguments, OVERLAP_GPU_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_FAST_COPY, false)) {
+            override(arguments, FAST_COPY_ARGUMENTS);
         }
         if (intent.getBooleanExtra(EXTRA_SWAP_PICTURES, false)) {
             override(arguments, SWAP_PICTURES_ARGUMENTS);
@@ -867,6 +873,7 @@ public class LibertyActivity extends SDLActivity {
             "gta4_time_report = true",
             "gta4_calm_timer_thread = true",
             "gta4_native_fragment_only_barriers = true",
+            "gta4_native_fast_draw_copy = true",
     };
 
     /**

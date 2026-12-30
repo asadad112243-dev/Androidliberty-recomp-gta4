@@ -331,6 +331,12 @@ public class LauncherActivity extends Activity {
         overlapGpu.setOnCheckedChangeListener((box, on) ->
                 perf.edit().putBoolean(PERF_OVERLAP_GPU, on).apply());
         left.addView(overlapGpu, matchWrap(dp(4)));
+        android.widget.CheckBox fastCopy = styledCheck("Faster draw copy (test)",
+                "Saves a little processor time on every object drawn. The picture is the same.",
+                perf.getBoolean(PERF_FAST_COPY, false));
+        fastCopy.setOnCheckedChangeListener((box, on) ->
+                perf.edit().putBoolean(PERF_FAST_COPY, on).apply());
+        left.addView(fastCopy, matchWrap(dp(4)));
         android.widget.CheckBox fastMath = styledCheck("Fast shader math (test)",
                 "May be faster. Untick it if light or shadows look wrong.",
                 perf.getBoolean(PERF_FAST_MATH, false));
@@ -1224,6 +1230,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_TIME_REPORT = "time_report";
     private static final String PERF_CALM_TIMER = "calm_timer";
     private static final String PERF_OVERLAP_GPU = "overlap_gpu";
+    private static final String PERF_FAST_COPY = "fast_copy";
     private static final String PERF_FAST_MATH = "fast_math";
     private static final String PERF_FEWER_SHADOWS = "fewer_shadows";
     private static final String PERF_SWAP_PICTURES = "swap_pictures";
@@ -1453,6 +1460,8 @@ public class LauncherActivity extends Activity {
                         perf.getBoolean(PERF_CALM_TIMER, false));
                 intent.putExtra(LibertyActivity.EXTRA_OVERLAP_GPU,
                         perf.getBoolean(PERF_OVERLAP_GPU, false));
+                intent.putExtra(LibertyActivity.EXTRA_FAST_COPY,
+                        perf.getBoolean(PERF_FAST_COPY, false));
                 intent.putExtra(LibertyActivity.EXTRA_FAST_MATH,
                         perf.getBoolean(PERF_FAST_MATH, false));
                 intent.putExtra(LibertyActivity.EXTRA_SWAP_PICTURES,

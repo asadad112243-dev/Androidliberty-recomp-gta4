@@ -849,3 +849,26 @@ the frame start. Barriers for cleared and newly made images are unchanged.
 - The CPU now limits the frame: the game's render thread runs 37-48 ms and waits 7-12 ms
   for a core; 17-26 ms of it is in `SubmitTitleCommand` (our copy of each of about 2200
   commands). `NativeCommandRetirer` takes about 11 ms on another thread.
+
+### CPU: switch "Faster draw copy" (2026-12-30, **not run on the phone**)
+
+In the 13:31 report the game's render thread spends 17-26 ms a frame in
+`SubmitTitleCommand`. Most of it is the copy itself; only small parts can go without
+changing what is drawn. With `gta4_native_fast_draw_copy` (launcher switch, off by default):
+
+- changed-constant ranges come from one bit mask instead of collect, sort, unique
+  (`dirty_state_delta.h`; a host test gave identical results in 4,000,000 cases against
+  the old code, also with ASan/UBSan; x86 time 212 -> 91 ns a draw on random masks);
+- the fixed-state checksum that only diagnostic log lines read is not computed;
+- `queued_protection_mutex_` is spun on before sleeping.
+
+Estimated gain about 1-2 ms of a 54 ms frame (an estimate, **not measured**); fps may not
+visibly change. In a report compare `ValidateAndCopyCommand`, `introsort` and `syscall <-
+QueueTextureProtection` under the game's render thread.
+
+Left alone: `NativeCommandRetirer` (about 11 ms) runs on its own thread beside the frame,
+so cutting it is not expected to raise fps.
+
+Not changed, for the audio agent or the user: with `gta4_audio_big_cores=true` the Audio
+Helper ran 100% on the two fast cores (26.8 ms a frame) while the game's render thread got
+a fast core 46% of its time.

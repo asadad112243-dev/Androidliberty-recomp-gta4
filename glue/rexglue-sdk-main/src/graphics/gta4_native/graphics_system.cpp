@@ -436,6 +436,11 @@ REXCVAR_DEFINE_BOOL(
     gta4_native_fragment_only_barriers, false, "GTA IV/Performance",
     "Make a written picture wait only the pixel work that reads it, so a tile GPU such as Mali "
     "can do the next vertex work meanwhile. Pictures that vertex shaders read are unchanged");
+REXCVAR_DEFINE_BOOL(
+    gta4_native_fast_draw_copy, false, "GTA IV/Performance",
+    "Copy each draw with less work on the game's drawing thread: find the changed constants "
+    "without sorting, skip a checksum only diagnostic logs print, and wait briefly for a busy "
+    "texture list before sleeping. The picture is the same");
 REXCVAR_DEFINE_BOOL(gta4_log_every_rejected_view, false, "GTA IV/Diagnostics",
                     "Log every rejected depth view, not the first eight and each 1024th");
 REXCVAR_DEFINE_BOOL(gta4_gpu_pass_times, false, "GTA IV/Diagnostics",
@@ -5328,8 +5333,9 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
         return reject(header.type, "constant-dirty-layout");
       }
       DirtyStateDelta& dirty_delta = producer_dirty_delta_;
+      const bool fast_draw_copy = REXCVAR_GET(gta4_native_fast_draw_copy);
       BuildDirtyStateDeltaUnchecked(dirty_words, NativeConstantDirtyLayout(), dirty_delta,
-                                    producer_dirty_scratch_);
+                                    producer_dirty_scratch_, fast_draw_copy);
 
       bool initialize_constants = false;
       if (device != producer_initialized_constant_device_.load(std::memory_order_relaxed)) {
@@ -5393,8 +5399,11 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
             DirtyStateComponentBit(DirtyStateComponent::kIntegerConstants);
       }
       native_command.fixed_function_state = DecodeFixedFunctionState(device_state);
+      // Only diagnostic log lines read this checksum.
       native_command.captured_fixed_function_state_hash =
-          HashFixedFunctionState(native_command.fixed_function_state);
+          fast_draw_copy && !diagnostic_snapshot
+              ? 0
+              : HashFixedFunctionState(native_command.fixed_function_state);
     }
     for (uint32_t index = 0; index < kRenderTargetCount; ++index) {
       native_command.snapshot_render_targets[index] = CaptureSurfaceDescriptor(
@@ -20899,7 +20908,11 @@ void Gta4NativeGraphicsSystem::CollectTextureProtection(const NativeCommand& com
 }
 
 void Gta4NativeGraphicsSystem::QueueTextureProtection(const NativeCommand& command, bool retain) {
-  std::lock_guard lock(queued_protection_mutex_);
+  // The holder keeps it for under a microsecond: sleeping and being woken costs
+  // the game's drawing thread far more than waiting for it.
+  const std::unique_lock lock = REXCVAR_GET(gta4_native_fast_draw_copy)
+                                    ? LockWithSpin(queued_protection_mutex_)
+                                    : std::unique_lock(queued_protection_mutex_);
   QueueTextureProtectionLocked(command, retain);
 }
 
