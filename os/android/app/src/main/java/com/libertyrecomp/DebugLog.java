@@ -153,6 +153,8 @@ final class DebugLog {
     static String savePgoProfiles(Context context) {
         File[] files = pgoProfiles(context);
         if (files.length == 0) return null;
+        // Newest first: if the zip is cut short on the way, the latest play is still in it.
+        java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
         String name = "liberty-pgo-"
                 + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".zip";
         ContentResolver resolver = context.getContentResolver();
