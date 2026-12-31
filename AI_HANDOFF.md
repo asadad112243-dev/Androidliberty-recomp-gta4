@@ -908,3 +908,18 @@ The longer later snapshots of sessions 23456 (33.7 MB) and 28659 (27-28 Dec, sen
 28 Dec and after) were never in the app. Their **libmain** files are now in
 `os/android/pgo/liberty-pgo-20261228-libmain.zip` for more coverage of the game's own code. Their
 renderer files are left out on purpose: they are of the older renderer.
+
+### First phone report with the new recording (2026-12-31 13:45, run 52926986179)
+
+Build log: 0 "hash mismatch" warnings (85 before), same signing key. **No FPS gain shown:**
+18.0 / 16.0 / 17.9 fps in the three report windows (30 Dec 13:31: 18.7 / 15.4 / 18.7 / 18.7 / 18.6),
+GPU 34-36 ms as before. Not a fair comparison:
+
+- "Don't wait for screen" was on this time (`present_mode=mailbox`, `frame_limit=0`).
+- The game read 89-187 MB from storage per 20 s window (3-33 MB before; 12-26 thousand page waits).
+- Threads waited longer for a core (render thread 15 ms a frame, 11 ms before).
+- CPU work: in the busiest window (3129 commands) GtaWorker 22 ms and `SubmitTitleCommand` 17.5 ms
+  against 37 and 26 ms in a window of 3022 commands on 30 Dec; the two lighter windows show no
+  clear difference. Draw mix was not controlled.
+
+Next: the same switches as 30 Dec, "Don't wait for screen" off, several minutes in one area.
