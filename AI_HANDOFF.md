@@ -891,3 +891,15 @@ hold no newer recording of the current code.
 - `cbd85e0` also puts the newest recording first in the saved zip (they arrive cut short).
 
 "Faster draw copy" (`a8935dc`, run 52780327663) built; same signing key step result as before.
+
+### New PGO recording added (2026-12-31)
+
+The user played the recording build from run 52880644092 (about 7 minutes of play, sessions
+16630, 17227, 28920) and sent `liberty-pgo-20261231-123414.zip`. Only those three sessions are
+in `os/android/pgo/liberty-pgo-20261231.zip`; the zip of 27 Dec stays for its libmain coverage.
+Their `SubmitTitleCommand`, `ValidateAndCopyCommand` and `RenderWorkerMain` records have new
+hashes compared with the older recordings. Both libraries merge with `llvm-profdata-20`.
+
+Still to check: the next build log has no "hash mismatch" warnings for `graphics_system.cpp`,
+and a phone report with the new build (compare the render, worker and recorder threads with the
+13:31 report of 30 Dec, same switches and place).
