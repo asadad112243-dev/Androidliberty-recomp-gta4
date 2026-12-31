@@ -872,3 +872,22 @@ so cutting it is not expected to raise fps.
 Not changed, for the audio agent or the user: with `gta4_audio_big_cores=true` the Audio
 Helper ran 100% on the two fast cores (26.8 ms a frame) while the game's render thread got
 a fast core 46% of its time.
+
+### The saved PGO profile no longer covers the renderer's hot functions (found 2026-12-31)
+
+The log of run 52780327663 (`a8935dc`) warns "function control flow change detected (hash
+mismatch)" for 85 symbols, all in `graphics_system.cpp`, among them `SubmitTitleCommand`,
+`ValidateAndCopyCommand`, `QueueTextureProtection`, `RenderWorkerMain`, `FrameRecorderMain`,
+`RecordNativeFrame` and `RecordPresent`. They are built without their counters:
+`os/android/pgo/liberty-pgo-20261227.zip` is older than the code. The zips sent up to 30 Dec
+hold no newer recording of the current code.
+
+- Recording build started: run 52880644092 (`cbd85e0`, `pgo_generate`). The user plays
+  10-15 minutes and sends the zip.
+- Then replace the old zip in `os/android/pgo/` with only the **new** `libmain-<pid>` and
+  `rexgpu-<pid>` files (old files stay on the phone and are zipped again; newest come first).
+  Check that the next normal build log has no hash mismatch warnings.
+- The gain is unknown until measured. Record again after large renderer changes.
+- `cbd85e0` also puts the newest recording first in the saved zip (they arrive cut short).
+
+"Faster draw copy" (`a8935dc`, run 52780327663) built; same signing key step result as before.
