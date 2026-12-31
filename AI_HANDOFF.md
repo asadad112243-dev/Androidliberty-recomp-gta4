@@ -903,3 +903,8 @@ hashes compared with the older recordings. Both libraries merge with `llvm-profd
 Still to check: the next build log has no "hash mismatch" warnings for `graphics_system.cpp`,
 and a phone report with the new build (compare the render, worker and recorder threads with the
 13:31 report of 30 Dec, same switches and place).
+
+The longer later snapshots of sessions 23456 (33.7 MB) and 28659 (27-28 Dec, sent in the zips of
+28 Dec and after) were never in the app. Their **libmain** files are now in
+`os/android/pgo/liberty-pgo-20261228-libmain.zip` for more coverage of the game's own code. Their
+renderer files are left out on purpose: they are of the older renderer.
