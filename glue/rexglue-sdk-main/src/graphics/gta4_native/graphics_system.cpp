@@ -26528,6 +26528,16 @@ bool Gta4NativeGraphicsSystem::RecordResolveConversion(
   constants.physical_source_sample_type =
       uint32_t(ConvertHostSamplesToGuestSamples(source.samples));
   constants.sample_select = uint32_t(sample_select);
+  // A guest multisampled view backed by single host samples, read with the
+  // sample layout it was written with: every guest sample is the same texel, so
+  // the shader's average of four reads equals one read. Ask for the one read.
+  if (source.samples == VK_SAMPLE_COUNT_1_BIT && source_view.msaa_samples == requested_view.msaa_samples &&
+      !RequiresNativeResolveScaleConversion(source_width, source_height, destination_width,
+                                            destination_height)) {
+    constants.source_guest_sample_type = 0;
+    constants.requested_guest_sample_type = 0;
+    constants.sample_select = 0;
+  }
   constants.source_width = source_width;
   constants.source_height = source_height;
   constants.destination_width = destination_width;

@@ -971,3 +971,29 @@ Asked for by the user: less CPU work by removing something.
 Files: `graphics_system.cpp`, `LauncherActivity.java`, `LibertyActivity.java`.
 Checked here: launcher Java compiles against API 23 with newer calls stubbed. The C++ is compiled
 only by CI. No performance result yet.
+
+## 2027-01-01: One read instead of four in guest-MSAA resolves (**not run on the phone**)
+
+Asked for by the user: lower GPU work without lowering graphics or density (else look at the CPU).
+
+Change (`RecordResolveConversion`): a resolve of a guest multisampled view that is backed by single
+host samples, with the same guest sample layout for writer and reader and no scaling, now asks the
+shader for one sample. The four it read before are the same texel, so the picture is the same. In
+the 31 Dec logs these are the `why14` / `why10` resolves (about 4 at 800x360 a frame). Always on;
+revert the commit to undo. Expected gain is small (under 1 ms of GPU a frame); not measured.
+
+Read from the two 31 Dec logs (360p), for whoever works on speed next:
+
+- The CPU limits the frame rate, not the GPU: GPU 33-37 ms a frame, draw thread busy 44-52 ms,
+  GPU wait 0. Lower GPU time alone will not raise fps in these scenes.
+- GPU: about 7 ms of `copies` (conversion, materialize, clear and transfer work) and 15-16 ms of
+  scene draws. Render pass splits are real target changes. No other removable GPU work found.
+- CPU per frame (13:46 report, 55.6 ms frames): Audio Helper 28 ms, all on the two fast cores
+  (game mixer code, and 8 ms of XMA decoding, which reopens the FFmpeg decoder for each new voice:
+  about 1 ms of table set-up); command retirement 10 ms (`~NativeCommand`, `RetireBatch`).
+  Neither was changed: the sound is reported fixed, and retirement needs a careful redesign.
+- Build settings (armv8.2-a, -O3, ThinLTO, PGO) are already in place.
+- A debug-log run with "time report" on measures itself: sampling, the sound recorder and the GPU
+  report switches all cost some CPU. Play with them off to judge smoothness.
+
+Checked here: host `clang++ -fsyntax-only` of `graphics_system.cpp`.
