@@ -28,8 +28,10 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Hosts the Graine RexGlue runtime.
@@ -83,6 +85,10 @@ public class LibertyActivity extends SDLActivity {
     private static final String LAUNCH_REPORT = "last_launch.txt";
     /** Intent extra from the launcher's "Play (Debug Log)". */
     static final String EXTRA_DEBUG_LOG = "debug_log";
+    /** Launcher "Settings": the picked game settings, see {@link GameSettings}. */
+    static final String EXTRA_CHOICES = "perf_choices";
+    /** What the launcher overrides, see {@link SavedSettingsCleanup}. */
+    private static final String LAUNCHER_RECORD = "launcher_settings.txt";
     /** Launcher "Performance test settings": no sun shadow map. */
     static final String EXTRA_SHADOWS_OFF = "perf_shadows_off";
     /** Launcher "Performance test settings": fixed 0.5 draw distance. */
@@ -361,6 +367,13 @@ public class LibertyActivity extends SDLActivity {
         Intent intent = getIntent();
         if (intent == null || !intent.hasExtra(EXTRA_SHADOWS_OFF)) return;
         boolean shadowsOff = intent.getBooleanExtra(EXTRA_SHADOWS_OFF, false);
+        // The picked settings first: every switch below wins over them.
+        String[] choices = intent.getStringArrayExtra(EXTRA_CHOICES);
+        if (choices != null) {
+            for (String choice : choices) {
+                if (GameSettings.isOffered(choice)) override(arguments, new String[] {choice});
+            }
+        }
         // 0 = off.
         int water = Math.max(0, Math.min(intent.getIntExtra(EXTRA_WATER_REFLECTION_INTERVAL, 1), 3));
         int environment =
@@ -464,6 +477,27 @@ public class LibertyActivity extends SDLActivity {
         }
     }
 
+    /** Takes back what an in-game save kept of launcher settings that are off again. */
+    private void forgetReleasedSettings(List<String> fromFile, List<String> arguments) {
+        // Only a launch from the launcher says which settings are on.
+        if (getIntent() == null || !getIntent().hasExtra(EXTRA_SHADOWS_OFF)) return;
+        Map<String, String> passed = new LinkedHashMap<>();
+        for (String argument : arguments) {
+            int equals = argument.indexOf('=');
+            if (equals > 2 && argument.startsWith("--") && !fromFile.contains(argument)) {
+                passed.put(argument.substring(2, equals), argument.substring(equals + 1));
+            }
+        }
+        File folder = new File(mDataRoot, "LibertyRecomp");
+        if (!folder.isDirectory()) return;  // the game has saved nothing yet
+        try {
+            SavedSettingsCleanup.apply(new File(folder, LAUNCHER_RECORD),
+                    new File(folder, "native.toml"), passed);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot take back the launcher's saved settings", e);
+        }
+    }
+
     /** Whether args.txt or the runtime's saved settings name a shadow map size. */
     private boolean hasOwnShadowSize(List<String> arguments) {
         for (String argument : arguments) {
@@ -558,7 +592,9 @@ public class LibertyActivity extends SDLActivity {
         }
         // "Play (Debug Log)" from the launcher: the runtime logs at info level
         // and the whole process log is recorded into files/debug_logs/.
+        List<String> fromFile = new ArrayList<>(arguments);
         applyPerformanceTestArguments(arguments);
+        forgetReleasedSettings(fromFile, arguments);
         // The runtime's older MSAA setting defaults to 4x, and then 4x is what
         // "--gta4_native_anti_aliasing=off" gives. Too heavy for these GPUs; a
         // choice made in the game's Display menu still applies.

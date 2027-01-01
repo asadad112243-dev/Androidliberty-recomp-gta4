@@ -923,3 +923,29 @@ GPU 34-36 ms as before. Not a fair comparison:
   clear difference. Draw mix was not controlled.
 
 Next: the same switches as 30 Dec, "Don't wait for screen" off, several minutes in one area.
+
+## 2026-01-01: Settings screen, phone check, fuller crash report (**not run on the phone**)
+
+Asked for by the user: a proper settings section for every kind of player without crashes, no
+existing option removed, and the APK should say whether the phone is supported before installing.
+
+- **Settings** (one launcher button). Every earlier switch is inside it (same preference keys, so
+  saved choices stay), plus choice settings in `GameSettings.java` (resolution, frame limit,
+  anti-aliasing, filtering, motion blur, draw distance, densities, shadow size and distance,
+  reflections) and four easy setups. "Default" passes nothing. Only listed values are passed.
+- `SavedSettingsCleanup.java`: after a launcher setting goes back to Default, a line the in-game
+  Save kept of it in native.toml is put back as it was.
+- **Phone check** card (`DeviceCheck.java`): GPU, processor (LSE atomics), RAM, free storage.
+- **Crash report**: `crash-context:` now also logs guest r0-r31, the host pc and instruction words,
+  and x0-x30.
+- Untested: draw distance above 100%, 720p and the "Best looks" setup on the Mali phone.
+
+### Crash in log 20261231-170311 (17:17:55, about 15 minutes, 360p)
+
+SIGSEGV, guest address 0x35e, in `sub_8297CE78+2916` (from `sub_82955F60 < sub_82958128`).
+Same function family as the 26 Dec crashes, before the newer test switches existed. No
+`stale-object-guard:` line, so the existing guards did not see it. **Not fixed**; the next
+`crash-context:` lines should name the bad pointer.
+
+Checked here: launcher Java compiles against API 23 with newer calls stubbed; 26 host checks of
+the cleanup, choice and phone-check logic pass. The C++ change is compiled only by CI.

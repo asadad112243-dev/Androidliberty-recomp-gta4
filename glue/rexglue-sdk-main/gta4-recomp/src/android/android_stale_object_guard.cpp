@@ -142,7 +142,39 @@ bool ReportCrashContext(rex::arch::Exception* ex, void*) {
         "crash-context: lr=%08x r3=%08x r4=%08x r5=%08x r10=%08x r11=%08x r31=%08x",
         static_cast<uint32_t>(c.lr), c.r3.u32, c.r4.u32, c.r5.u32, c.r10.u32, c.r11.u32,
         c.r31.u32);
+    const decltype(c.r0)* guest_registers[32] = {
+        &c.r0,  &c.r1,  &c.r2,  &c.r3,  &c.r4,  &c.r5,  &c.r6,  &c.r7,
+        &c.r8,  &c.r9,  &c.r10, &c.r11, &c.r12, &c.r13, &c.r14, &c.r15,
+        &c.r16, &c.r17, &c.r18, &c.r19, &c.r20, &c.r21, &c.r22, &c.r23,
+        &c.r24, &c.r25, &c.r26, &c.r27, &c.r28, &c.r29, &c.r30, &c.r31};
+    for (int i = 0; i < 32; i += 8) {
+      __android_log_print(ANDROID_LOG_ERROR, "LibertyRecomp",
+                          "crash-context: guest r%d..r%d %08x %08x %08x %08x %08x %08x %08x %08x",
+                          i, i + 7, guest_registers[i]->u32, guest_registers[i + 1]->u32,
+                          guest_registers[i + 2]->u32, guest_registers[i + 3]->u32,
+                          guest_registers[i + 4]->u32, guest_registers[i + 5]->u32,
+                          guest_registers[i + 6]->u32, guest_registers[i + 7]->u32);
+    }
   }
+#if defined(__aarch64__)
+  // The instruction that faulted and the processor's own registers: they name
+  // the bad pointer even where the guest registers above are out of date.
+  if (const auto* host = ex->thread_context()) {
+    const auto* code = reinterpret_cast<const uint32_t*>(ex->pc());
+    // Not the words before pc: pc may be the first word of a mapping.
+    __android_log_print(ANDROID_LOG_ERROR, "LibertyRecomp",
+                        "crash-context: pc=%llx instruction=%08x next=%08x",
+                        static_cast<unsigned long long>(ex->pc()), code[0], code[1]);
+    for (int i = 0; i < 31; i += 4) {
+      __android_log_print(
+          ANDROID_LOG_ERROR, "LibertyRecomp", "crash-context: x%d.. %llx %llx %llx %llx", i,
+          static_cast<unsigned long long>(host->x[i]),
+          static_cast<unsigned long long>(i + 1 < 31 ? host->x[i + 1] : 0),
+          static_cast<unsigned long long>(i + 2 < 31 ? host->x[i + 2] : 0),
+          static_cast<unsigned long long>(i + 3 < 31 ? host->x[i + 3] : 0));
+    }
+  }
+#endif
   return false;
 }
 

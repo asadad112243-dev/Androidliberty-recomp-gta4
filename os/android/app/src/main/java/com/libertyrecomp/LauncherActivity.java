@@ -262,172 +262,11 @@ public class LauncherActivity extends Activity {
         debugParams.topMargin = dp(10);
         left.addView(debugPlay, debugParams);
 
-        Button perfTest = button("Performance test settings", false);
-        perfTest.setOnClickListener(v -> showPerformanceTestSettings());
-        LinearLayout.LayoutParams perfParams = new LinearLayout.LayoutParams(dp(260), dp(44));
-        perfParams.topMargin = dp(10);
-        left.addView(perfTest, perfParams);
-
-        android.content.SharedPreferences perf = perfTestPreferences();
-        android.widget.CheckBox heating = styledCheck("Heating safety",
-                "When the phone gets hot, draws less far to cool it down.",
-                perf.getBoolean(PERF_THERMAL_GUARD, !LibertyActivity.isAdrenoGpu()));
-        heating.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_THERMAL_GUARD, on).apply());
-        left.addView(heating, matchWrap(dp(10)));
-        android.widget.CheckBox boost = styledCheck("Full processor speed",
-                "Asks the phone to raise processor speed while the game is slow. "
-                        + "Uses more battery and can run warmer.",
-                perf.getBoolean(PERF_SPEED_BOOST, !LibertyActivity.isAdrenoGpu()));
-        boost.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_SPEED_BOOST, on).apply());
-        left.addView(boost, matchWrap(dp(4)));
-        android.widget.CheckBox noWait = styledCheck("Don't wait for screen (test)",
-                "Draws the next frame without waiting for the display. Compare FPS "
-                        + "with this off and on.",
-                perf.getBoolean(PERF_NO_SCREEN_WAIT, false));
-        noWait.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_NO_SCREEN_WAIT, on).apply());
-        left.addView(noWait, matchWrap(dp(4)));
-        android.widget.CheckBox oldDrawing = styledCheck("Old drawing method",
-                "Undoes the newest speed change. Turn on if the game stutters, "
-                        + "freezes or looks wrong since the last update.",
-                perf.getBoolean(PERF_OLD_DRAWING, false));
-        oldDrawing.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_OLD_DRAWING, on).apply());
-        left.addView(oldDrawing, matchWrap(dp(4)));
-        if (!LibertyActivity.isAdrenoGpu()) {
-            android.widget.CheckBox fullShadows = styledCheck("Full quality shadows",
-                    "Off (faster): blockier shadows, and none for tiny objects. A shadow "
-                            + "size picked in the Display menu is kept.",
-                    perf.getBoolean(PERF_FULL_SHADOWS, false));
-            fullShadows.setOnCheckedChangeListener((box, on) ->
-                    perf.edit().putBoolean(PERF_FULL_SHADOWS, on).apply());
-            left.addView(fullShadows, matchWrap(dp(4)));
-        }
-        android.widget.CheckBox gpuTimes = styledCheck("GPU time report",
-                "Writes to the log which drawing costs the graphics chip the most.",
-                perf.getBoolean(PERF_GPU_TIMES, false));
-        gpuTimes.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_GPU_TIMES, on).apply());
-        left.addView(gpuTimes, matchWrap(dp(4)));
-        android.widget.CheckBox timeReport = styledCheck("Full time report",
-                "Writes to the debug log where all the time goes, every 20 seconds. "
-                        + "Play with Play (Debug Log).",
-                perf.getBoolean(PERF_TIME_REPORT, false));
-        timeReport.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_TIME_REPORT, on).apply());
-        left.addView(timeReport, matchWrap(dp(4)));
-        android.widget.CheckBox calmTimer = styledCheck("Calm timer thread (test)",
-                "Stops an internal timer from keeping part of a core busy all the time.",
-                perf.getBoolean(PERF_CALM_TIMER, false));
-        calmTimer.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_CALM_TIMER, on).apply());
-        left.addView(calmTimer, matchWrap(dp(4)));
-        android.widget.CheckBox overlapGpu = styledCheck("Overlap graphics work (test)",
-                "Lets a Mali graphics chip prepare shapes while it still paints. "
-                        + "Untick it if pictures flicker or look wrong.",
-                perf.getBoolean(PERF_OVERLAP_GPU, false));
-        overlapGpu.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_OVERLAP_GPU, on).apply());
-        left.addView(overlapGpu, matchWrap(dp(4)));
-        android.widget.CheckBox fastCopy = styledCheck("Faster draw copy (test)",
-                "Saves a little processor time on every object drawn. The picture is the same.",
-                perf.getBoolean(PERF_FAST_COPY, false));
-        fastCopy.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_FAST_COPY, on).apply());
-        left.addView(fastCopy, matchWrap(dp(4)));
-        android.widget.CheckBox fastMath = styledCheck("Fast shader math (test)",
-                "May be faster. Untick it if light or shadows look wrong.",
-                perf.getBoolean(PERF_FAST_MATH, false));
-        fastMath.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_FAST_MATH, on).apply());
-        left.addView(fastMath, matchWrap(dp(4)));
-        android.widget.CheckBox fewerShadows = styledCheck("Fewer small shadows (test)",
-                "Faster: more small objects cast no shadow.",
-                perf.getBoolean(PERF_FEWER_SHADOWS, false));
-        fewerShadows.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_FEWER_SHADOWS, on).apply());
-        left.addView(fewerShadows, matchWrap(dp(4)));
-        android.widget.CheckBox swapPictures = styledCheck("Swap instead of copy (test)",
-                "May be faster. Untick it if the picture looks wrong.",
-                perf.getBoolean(PERF_SWAP_PICTURES, false));
-        swapPictures.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_SWAP_PICTURES, on).apply());
-        left.addView(swapPictures, matchWrap(dp(4)));
-        android.widget.CheckBox oldSound = styledCheck("Old sound decoding",
-                "Undoes the newest sound change. Use it to compare.",
-                perf.getBoolean(PERF_OLD_SOUND, false));
-        oldSound.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_OLD_SOUND, on).apply());
-        left.addView(oldSound, matchWrap(dp(4)));
-        if (!LibertyActivity.isAdrenoGpu()) {
-            android.widget.CheckBox soundCores = styledCheck("Sound on fast cores (test)",
-                    "Keeps the sound threads on the two fast cores. May lower FPS.",
-                    perf.getBoolean(PERF_SOUND_FAST_CORES, false));
-            soundCores.setOnCheckedChangeListener((box, on) ->
-                    perf.edit().putBoolean(PERF_SOUND_FAST_CORES, on).apply());
-            left.addView(soundCores, matchWrap(dp(4)));
-        }
-        TextView bufferHeading = text("Sound buffer (test)", 15, R.color.picker_text);
-        bufferHeading.setTypeface(Typeface.DEFAULT_BOLD);
-        left.addView(bufferHeading, matchWrap(dp(10)));
-        RadioGroup soundBuffer = new RadioGroup(this);
-        String[] bufferLabels = {"As set in args.txt", "32 blocks", "40 blocks", "48 blocks",
-                "64 blocks (only to compare)"};
-        for (int i = 0; i < SOUND_BUFFERS.length; ++i) {
-            RadioButton choice = new RadioButton(this);
-            choice.setId(3000 + SOUND_BUFFERS[i]);
-            choice.setText(bufferLabels[i]);
-            choice.setTextColor(color(R.color.picker_text));
-            choice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            choice.setPadding(dp(6), dp(6), dp(6), dp(6));
-            choice.setBackground(focusBackground(Color.TRANSPARENT));
-            choice.setFocusable(true);
-            soundBuffer.addView(choice);
-        }
-        int savedBuffer = perf.getInt(PERF_SOUND_BUFFER, 0);
-        soundBuffer.check(3000 + (Arrays.binarySearch(SOUND_BUFFERS, savedBuffer) >= 0
-                ? savedBuffer : 0));
-        soundBuffer.setOnCheckedChangeListener((group, id) ->
-                perf.edit().putInt(PERF_SOUND_BUFFER, id - 3000).apply());
-        left.addView(soundBuffer, matchWrap(dp(4)));
-        android.widget.CheckBox lazyCopies = styledCheck("Skip unused copies (test)",
-                "Skips picture copies the game has not used lately. A reflection or effect "
-                        + "may show one old frame when it comes back.",
-                perf.getBoolean(PERF_LAZY_RESOLVES, false));
-        lazyCopies.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_LAZY_RESOLVES, on).apply());
-        left.addView(lazyCopies, matchWrap(dp(4)));
-        android.widget.CheckBox tiny = styledCheck("360p picture (test)",
-                "A blurrier picture. Shows whether the number of pixels limits the FPS.",
-                perf.getBoolean(PERF_TINY, false));
-        tiny.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_TINY, on).apply());
-        left.addView(tiny, matchWrap(dp(4)));
-        android.widget.CheckBox hud = styledCheck("Show FPS on screen",
-                "Frame rate, resolution, where each frame's time goes, temperature and "
-                        + "free RAM.",
-                perf.getBoolean(PERF_HUD, true));
-        hud.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_HUD, on).apply());
-        left.addView(hud, matchWrap(dp(4)));
-        android.widget.CheckBox maxFps = styledCheck("Max FPS mode",
-                "480p, no shadows or reflections, short view, less traffic. Expect visual "
-                        + "bugs; do not save the in-game Display menu while this is on.",
-                perf.getBoolean(PERF_MAX_FPS, false));
-        maxFps.setOnCheckedChangeListener((box, on) ->
-                perf.edit().putBoolean(PERF_MAX_FPS, on).apply());
-        left.addView(maxFps, matchWrap(dp(4)));
-        if (!LibertyActivity.isAdrenoGpu()) {
-            android.widget.CheckBox pinning = styledCheck("Fast-core pinning",
-                    "Keeps the two threads that draw the game on the two fast cores. Try "
-                            + "the game with this off and on, and keep the faster one.",
-                    perf.getBoolean(PERF_PINNING, false));
-            pinning.setOnCheckedChangeListener((box, on) ->
-                    perf.edit().putBoolean(PERF_PINNING, on).apply());
-            left.addView(pinning, matchWrap(dp(4)));
-        }
+        Button settings = button("Settings", false);
+        settings.setOnClickListener(v -> showSettings());
+        LinearLayout.LayoutParams settingsParams = new LinearLayout.LayoutParams(dp(260), dp(44));
+        settingsParams.topMargin = dp(10);
+        left.addView(settings, settingsParams);
 
         Button saveReport = button("Save log to Downloads", false);
         saveReport.setOnClickListener(v -> new Thread(() -> {
@@ -509,7 +348,8 @@ public class LauncherActivity extends Activity {
 
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.addView(buildInstallCard());
+        column.addView(buildDeviceCard());
+        column.addView(buildInstallCard(), matchWrap(dp(14)));
         column.addView(right, matchWrap(dp(14)));
         ScrollView rightScroll = new ScrollView(this);
         mRightScroll = rightScroll;
@@ -519,6 +359,134 @@ public class LauncherActivity extends Activity {
         rightParams.leftMargin = dp(20);
         root.addView(rightScroll, rightParams);
         return root;
+    }
+
+    // ----------------------------------------------------------- phone check
+
+    /** What the check said; DeviceCheck.GOOD until it has run. */
+    private int mDeviceLevel = DeviceCheck.GOOD;
+
+    /** "Will it run on this phone?", answered before anything is installed. */
+    private View buildDeviceCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(12), dp(16), dp(12));
+        card.setBackground(rounded(color(R.color.picker_card), dp(10)));
+        TextView title = text("Will it run on this phone?", 18, R.color.picker_text);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(title);
+        TextView headline = text("Checking the phone...", 15, R.color.picker_muted);
+        headline.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(headline, matchWrap(dp(4)));
+        // Off the UI thread: asking for the graphics chip's name needs a
+        // drawing context of its own.
+        new Thread(() -> {
+            DeviceCheck.Result result = DeviceCheck.evaluate(readPhone());
+            mMain.post(() -> {
+                mDeviceLevel = result.level;
+                headline.setText(result.headline);
+                headline.setTextColor(levelColor(result.level));
+                for (DeviceCheck.Line line : result.lines) {
+                    String mark = line.level == DeviceCheck.GOOD ? "\u2713  "
+                            : line.level == DeviceCheck.LIMITED ? "!  " : "\u2717  ";
+                    TextView row = text(mark + line.text, 12, R.color.picker_text);
+                    card.addView(row, matchWrap(dp(4)));
+                }
+                card.addView(text("A guide from your phone's parts. It cannot promise a speed.",
+                        11, R.color.picker_muted), matchWrap(dp(6)));
+            });
+        }, "DeviceCheck").start();
+        return card;
+    }
+
+    private static int levelColor(int level) {
+        return level == DeviceCheck.GOOD ? 0xFF3FB950
+                : level == DeviceCheck.LIMITED ? 0xFFD29922 : 0xFFF85149;
+    }
+
+    private DeviceCheck.Phone readPhone() {
+        DeviceCheck.Phone phone = new DeviceCheck.Phone();
+        phone.adreno = LibertyActivity.isAdrenoGpu();
+        phone.gpu = graphicsChipName();
+        // The kernel's name, where OpenGL gives none.
+        if (phone.gpu == null) {
+            phone.gpu = readFirstLine(new File("/sys/class/kgsl/kgsl-3d0/gpu_model"));
+        }
+        phone.vulkan12 = getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION,
+                (1 << 22) | (2 << 12));
+        ActivityManager manager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+        if (manager != null) {
+            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+            manager.getMemoryInfo(memory);
+            phone.ramBytes = memory.totalMem;
+        }
+        phone.cpuFeatures = cpuFeatures();
+        phone.freeBytes = mDataRoot.getUsableSpace();
+        String[] installed = new File(mDataRoot, "LibertyRecomp/game").list();
+        phone.installed = installed != null && installed.length > 0;
+        return phone;
+    }
+
+    private static String cpuFeatures() {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream("/proc/cpuinfo"), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                int colon = line.indexOf(':');
+                if (line.startsWith("Features") && colon > 0) return line.substring(colon + 1).trim();
+            }
+        } catch (IOException ignored) {
+        }
+        return null;
+    }
+
+    /** OpenGL's name for the graphics chip, or null. */
+    private static String graphicsChipName() {
+        android.opengl.EGLDisplay display =
+                android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY);
+        android.opengl.EGLContext context = android.opengl.EGL14.EGL_NO_CONTEXT;
+        android.opengl.EGLSurface surface = android.opengl.EGL14.EGL_NO_SURFACE;
+        try {
+            int[] version = new int[2];
+            if (!android.opengl.EGL14.eglInitialize(display, version, 0, version, 1)) return null;
+            android.opengl.EGLConfig[] configs = new android.opengl.EGLConfig[1];
+            int[] count = new int[1];
+            int[] wanted = {
+                    android.opengl.EGL14.EGL_RENDERABLE_TYPE,
+                    android.opengl.EGL14.EGL_OPENGL_ES2_BIT,
+                    android.opengl.EGL14.EGL_SURFACE_TYPE, android.opengl.EGL14.EGL_PBUFFER_BIT,
+                    android.opengl.EGL14.EGL_NONE};
+            if (!android.opengl.EGL14.eglChooseConfig(display, wanted, 0, configs, 0, 1, count, 0)
+                    || count[0] == 0) {
+                return null;
+            }
+            context = android.opengl.EGL14.eglCreateContext(display, configs[0],
+                    android.opengl.EGL14.EGL_NO_CONTEXT, new int[] {
+                            android.opengl.EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
+                            android.opengl.EGL14.EGL_NONE}, 0);
+            surface = android.opengl.EGL14.eglCreatePbufferSurface(display, configs[0], new int[] {
+                    android.opengl.EGL14.EGL_WIDTH, 1, android.opengl.EGL14.EGL_HEIGHT, 1,
+                    android.opengl.EGL14.EGL_NONE}, 0);
+            if (!android.opengl.EGL14.eglMakeCurrent(display, surface, surface, context)) {
+                return null;
+            }
+            return android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_RENDERER);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot read the graphics chip's name", e);
+            return null;
+        } finally {
+            android.opengl.EGL14.eglMakeCurrent(display, android.opengl.EGL14.EGL_NO_SURFACE,
+                    android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_CONTEXT);
+            if (surface != android.opengl.EGL14.EGL_NO_SURFACE) {
+                android.opengl.EGL14.eglDestroySurface(display, surface);
+            }
+            if (context != android.opengl.EGL14.EGL_NO_CONTEXT) {
+                android.opengl.EGL14.eglDestroyContext(display, context);
+            }
+            // No eglTerminate: the app's own screen draws through this display.
+            android.opengl.EGL14.eglReleaseThread();
+        }
     }
 
     private String versionLine() {
@@ -898,6 +866,20 @@ public class LauncherActivity extends Activity {
     }
 
     private void startInstall() {
+        if (mDeviceLevel != DeviceCheck.NO) {
+            install();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("This phone is not supported")
+                .setMessage("The phone check says the game will not run well or at all here. "
+                        + "Installing takes about 7 GB and several minutes. Install anyway?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Install anyway", (dialog, which) -> install())
+                .show();
+    }
+
+    private void install() {
         boolean episodesOnly = mSources[SOURCE_GAME] == null;
         if (!Installer.start(mSources[SOURCE_GAME], mSources[SOURCE_UPDATE], mSources[SOURCE_TLAD],
                 mSources[SOURCE_TBOGT], mDataRoot)) {
@@ -1248,8 +1230,11 @@ public class LauncherActivity extends Activity {
         return getSharedPreferences(PERF_PREFERENCES, Context.MODE_PRIVATE);
     }
 
-    private void showPerformanceTestSettings() {
-        android.content.SharedPreferences perf = perfTestPreferences();
+    private static final String CHOICE_DEFAULT_NOTE =
+            "\"Default\" means the port's own setting for your phone.";
+
+    /** Every setting, grouped and explained. Changes are saved at once. */
+    private void showSettings() {
         android.app.Dialog dialog = new android.app.Dialog(this);
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
 
@@ -1258,53 +1243,23 @@ public class LauncherActivity extends Activity {
         card.setPadding(dp(18), dp(14), dp(18), dp(14));
         card.setBackground(rounded(color(R.color.picker_card), dp(10)));
 
-        TextView title = text("Performance test settings", 18, R.color.picker_text);
+        TextView title = text("Settings", 20, R.color.picker_text);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(title);
-        card.addView(text("WARNING!!! For lower-end devices and endorsed ONLY for testing. SHIT "
-                + "WILL BREAK, and by shit I mean almost all visuals. If you have stable 30fps "
-                + "please don't touch it, or your game will look like a potato, and a very ugly one "
-                + "a that with tons of other visual bugs and crashes. Issues made with any of these "
-                + "settings probably will be skipped on Github. You have been warned, have fun then:",
-                12, R.color.picker_error), matchWrap(dp(4)));
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-
-        android.widget.CheckBox drawDistance = styledCheck("Draw distance 0.5",
-                "Fixed half draw distance; the dynamic draw distance is turned off.",
-                perf.getBoolean(PERF_HALF_DRAW_DISTANCE, false));
-        panel.addView(drawDistance, matchWrap(dp(10)));
-        android.widget.CheckBox shadows = styledCheck("Sun shadows off",
-                "Nothing casts a sun shadow; the shadow map is not drawn.",
-                perf.getBoolean(PERF_SHADOWS_OFF, false));
-        panel.addView(shadows, matchWrap(dp(4)));
-        android.widget.CheckBox halfShadows = styledCheck("Half-rate sun shadows",
-                "Redraws sun shadows every other frame. Shadows may flicker or lag while "
-                        + "moving. No effect while sun shadows are off.",
-                perf.getBoolean(PERF_SHADOWS_HALF_RATE, false));
-        panel.addView(halfShadows, matchWrap(dp(4)));
-        android.widget.CheckBox turbo = styledCheck("GPU turbo",
-                "Keeps the Adreno GPU at its highest clock. More heat and battery use.",
-                perf.getBoolean(PERF_GPU_TURBO, false));
-        panel.addView(turbo, matchWrap(dp(4)));
-        android.widget.CheckBox sustained = styledCheck("Sustained performance mode",
-                "Asks Android for steady clocks the device can hold without throttling "
-                        + "(where supported). Cooler, but the peak speed may be lower.",
-                perf.getBoolean(PERF_SUSTAINED, false));
-        panel.addView(sustained, matchWrap(dp(4)));
-        android.widget.CheckBox safeMode = styledCheck("Safe mode (for bug reports)",
-                "Turns off the port's speed shortcuts and gameplay tweaks. Slower. If a bug is "
-                        + "gone in safe mode, mention it in your issue.",
-                perf.getBoolean(PERF_SAFE_MODE, false));
-        panel.addView(safeMode, matchWrap(dp(4)));
-
-        RadioGroup water = intervalChoice(panel, "Water reflections",
-                perf.getInt(PERF_WATER_REFLECTIONS, 1), 1000);
-        RadioGroup other = intervalChoice(panel, "Other reflections (cars, windows)",
-                perf.getInt(PERF_OTHER_REFLECTIONS, 1), 2000);
-        panel.addView(text("Off: the surface shows a plain colour instead of a reflection.",
-                12, R.color.picker_muted), matchWrap(dp(4)));
+        TextView note = text("Important: choose your settings here, and after that do NOT "
+                + "change the Display settings inside the game. The choices made here are "
+                + "applied again every time you press Play, and saving in the game's menu can "
+                + "mix the two up.", 14, R.color.picker_error);
+        note.setTypeface(Typeface.DEFAULT_BOLD);
+        panel.addView(note, matchWrap(dp(8)));
+        panel.addView(text("Changes are saved at once and start the next time you press Play. "
+                + CHOICE_DEFAULT_NOTE + " If something looks wrong or the game closes, press "
+                + "\"Reset all to default\" at the bottom. Your game and saves are not touched.",
+                12, R.color.picker_muted), matchWrap(dp(6)));
+        buildSettings(panel, dialog);
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
@@ -1314,45 +1269,337 @@ public class LauncherActivity extends Activity {
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.END);
-        Button cancel = button("Cancel", false);
-        Button save = button("Save", true);
-        LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(dp(120), dp(44));
-        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(dp(120), dp(44));
-        saveParams.leftMargin = dp(10);
-        buttons.addView(cancel, cancelParams);
-        buttons.addView(save, saveParams);
-        card.addView(buttons, matchWrap(dp(12)));
-
-        cancel.setOnClickListener(v -> dialog.dismiss());
-        save.setOnClickListener(v -> {
-            perf.edit()
-                    .putBoolean(PERF_HALF_DRAW_DISTANCE, drawDistance.isChecked())
-                    .putBoolean(PERF_SHADOWS_OFF, shadows.isChecked())
-                    .putBoolean(PERF_SHADOWS_HALF_RATE, halfShadows.isChecked())
-                    .putBoolean(PERF_GPU_TURBO, turbo.isChecked())
-                    .putBoolean(PERF_SUSTAINED, sustained.isChecked())
-                    .putBoolean(PERF_SAFE_MODE, safeMode.isChecked())
-                    .putInt(PERF_WATER_REFLECTIONS, checkedInterval(water, 1000))
-                    .putInt(PERF_OTHER_REFLECTIONS, checkedInterval(other, 2000))
-                    .apply();
-            dialog.dismiss();
-        });
+        Button reset = button("Reset all to default", false);
+        reset.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setMessage("Put every setting back to default?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Reset", (which, id) -> {
+                    perfTestPreferences().edit().clear().apply();
+                    reopenSettings(dialog);
+                })
+                .show());
+        Button done = button("Done", true);
+        done.setOnClickListener(v -> dialog.dismiss());
+        buttons.addView(reset, new LinearLayout.LayoutParams(dp(200), dp(44)));
+        LinearLayout.LayoutParams doneParams = new LinearLayout.LayoutParams(dp(120), dp(44));
+        doneParams.leftMargin = dp(10);
+        buttons.addView(done, doneParams);
+        card.addView(buttons, matchWrap(dp(10)));
 
         dialog.setContentView(card);
         android.view.Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
             android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
-            window.setLayout(Math.min(dp(560), (int) (metrics.widthPixels * 0.9f)),
-                    (int) (metrics.heightPixels * 0.9f));
+            window.setLayout(Math.min(dp(640), (int) (metrics.widthPixels * 0.95f)),
+                    (int) (metrics.heightPixels * 0.95f));
         }
         dialog.show();
-        save.requestFocus();
+        done.requestFocus();
     }
 
-    /** A check box in the launcher's style: label, muted note, gamepad focus outline. */
-    private android.widget.CheckBox styledCheck(String label, String note, boolean checked) {
-        android.widget.CheckBox box = new android.widget.CheckBox(this);
+    private void reopenSettings(android.app.Dialog dialog) {
+        dialog.dismiss();
+        showSettings();
+    }
+
+    private void buildSettings(LinearLayout panel, android.app.Dialog dialog) {
+        android.content.SharedPreferences perf = perfTestPreferences();
+        boolean adreno = LibertyActivity.isAdrenoGpu();
+
+        section(panel, "Easy setup",
+                "New here? Pick one. You can still change single settings below.");
+        preset(panel, dialog, "Best looks",
+                "Sharpest picture and a full city. For strong phones; slow on others.",
+                () -> applyBestLooks(perf));
+        preset(panel, dialog, "Balanced (default)",
+                "The port's own settings for your phone. Start here.",
+                () -> resetPicture(perf).apply());
+        preset(panel, dialog, "Faster",
+                "Less sharp, shorter view, fewer cars and people.",
+                () -> applyFaster(perf));
+        preset(panel, dialog, "Fastest",
+                "Turns on Max FPS mode: the lightest picture, with visual bugs.",
+                () -> resetPicture(perf).putBoolean(PERF_MAX_FPS, true).apply());
+
+        section(panel, "Screen", null);
+        gameChoice(panel, GameSettings.RESOLUTION);
+        gameChoice(panel, GameSettings.FRAME_LIMIT);
+        gameChoice(panel, GameSettings.ANTI_ALIASING);
+        gameChoice(panel, GameSettings.TEXTURE_FILTERING);
+        gameChoice(panel, GameSettings.ANISOTROPY);
+        gameChoice(panel, GameSettings.MOTION_BLUR);
+        toggle(panel, PERF_HUD, true, "Show FPS on screen",
+                "Shows the frame rate (FPS), picture size, where each frame's time goes, "
+                        + "temperature and free memory.");
+        toggle(panel, PERF_TINY, false, "360p picture (test)",
+                "A blurry 360p picture, whatever resolution is picked above. Shows whether the "
+                        + "number of pixels is what limits your FPS.");
+        toggle(panel, PERF_NO_SCREEN_WAIT, false, "Don't wait for screen (test)",
+                "Draws the next frame without waiting for the display, with no frame limit. "
+                        + "Compare FPS with this off and on. May warm the phone.");
+
+        section(panel, "View distance and city", null);
+        gameChoice(panel, GameSettings.DRAW_DISTANCE);
+        gameChoice(panel, GameSettings.AUTO_DRAW_DISTANCE);
+        toggle(panel, PERF_HALF_DRAW_DISTANCE, false, "Draw distance 0.5",
+                "Fixed half draw distance with the automatic one off. While ticked it wins "
+                        + "over the two settings above.");
+        gameChoice(panel, GameSettings.TRAFFIC);
+        gameChoice(panel, GameSettings.PARKED);
+        gameChoice(panel, GameSettings.PEDESTRIANS);
+        gameChoice(panel, GameSettings.SCENARIO_PEDESTRIANS);
+
+        section(panel, "Shadows", null);
+        gameChoice(panel, GameSettings.SHADOW_SIZE);
+        gameChoice(panel, GameSettings.SHADOW_DISTANCE);
+        if (!adreno) {
+            toggle(panel, PERF_FULL_SHADOWS, false, "Full quality shadows",
+                    "Off (faster): blockier shadows, and none for tiny objects. A shadow "
+                            + "sharpness picked above, or in the game's menu, is kept.");
+        }
+        toggle(panel, PERF_FEWER_SHADOWS, false, "Fewer small shadows (test)",
+                "Faster: more small objects cast no shadow.");
+        toggle(panel, PERF_SHADOWS_HALF_RATE, false, "Half-rate sun shadows",
+                "Redraws sun shadows every other frame. Faster, but shadows may flicker or "
+                        + "lag while you move. No effect while sun shadows are off.");
+        toggle(panel, PERF_SHADOWS_OFF, false, "Sun shadows off",
+                "Nothing casts a shadow from the sun. Faster, but the city looks flat.");
+
+        section(panel, "Reflections",
+                "Off means the surface shows a plain colour instead of a reflection.");
+        intervalRow(panel, PERF_WATER_REFLECTIONS, "Water reflections",
+                "How often the mirror picture on water is redrawn. Less often is faster.");
+        intervalRow(panel, PERF_OTHER_REFLECTIONS, "Other reflections (cars, windows)",
+                "How often reflections on cars and glass are redrawn. Less often is faster.");
+        gameChoice(panel, GameSettings.REFLECTION_DISTANCE);
+        gameChoice(panel, GameSettings.REFLECTION_SMOOTHING);
+        gameChoice(panel, GameSettings.REFLECTION_SAVER);
+
+        section(panel, "Speed and heat", null);
+        toggle(panel, PERF_MAX_FPS, false, "Max FPS mode",
+                "480p, no shadows or reflections, short view, less traffic. It wins over the "
+                        + "settings above. Expect visual bugs. Do not save the in-game Display "
+                        + "menu while this is on.");
+        toggle(panel, PERF_SPEED_BOOST, !adreno, "Full processor speed",
+                "Asks the phone to raise processor speed while the game is slow. Uses more "
+                        + "battery and can run warmer.");
+        toggle(panel, PERF_THERMAL_GUARD, !adreno, "Heating safety",
+                "When the phone gets hot, draws less far to cool it down.");
+        if (!adreno) {
+            toggle(panel, PERF_PINNING, false, "Fast-core pinning",
+                    "Keeps the two threads that draw the game on the two fast processor "
+                            + "cores. Try it off and on, and keep the faster one.");
+        }
+        toggle(panel, PERF_SUSTAINED, false, "Sustained performance mode",
+                "Asks Android for a steady speed the phone can hold without overheating "
+                        + "(where supported). Cooler, but the top speed may be lower.");
+        toggle(panel, PERF_GPU_TURBO, false, "GPU turbo",
+                "Snapdragon (Adreno) phones only: keeps the graphics chip at its highest "
+                        + "speed. More heat and battery use.");
+
+        section(panel, "Sound", null);
+        String[] bufferLabels = new String[SOUND_BUFFERS.length];
+        int savedBuffer = perf.getInt(PERF_SOUND_BUFFER, 0);
+        int selectedBuffer = 0;
+        for (int i = 0; i < SOUND_BUFFERS.length; ++i) {
+            bufferLabels[i] = SOUND_BUFFERS[i] == 0 ? "Default" : SOUND_BUFFERS[i] + " blocks";
+            if (SOUND_BUFFERS[i] == savedBuffer) selectedBuffer = i;
+        }
+        choiceRow(panel, "Sound buffer (test)",
+                "How much sound is prepared in advance. A bigger buffer may crackle less, but "
+                        + "sound arrives later than the picture. Default uses args.txt.",
+                bufferLabels, selectedBuffer,
+                i -> perf.edit().putInt(PERF_SOUND_BUFFER, SOUND_BUFFERS[i]).apply());
+        toggle(panel, PERF_OLD_SOUND, false, "Old sound decoding",
+                "Uses the older way of playing sound. Only for comparing if sound is bad.");
+        if (!adreno) {
+            toggle(panel, PERF_SOUND_FAST_CORES, false, "Sound on fast cores (test)",
+                    "Keeps the sound work on the two fast cores. May lower FPS.");
+        }
+
+        section(panel, "Extra speed tests (for experts)",
+                "New ways of drawing that are still being tested. Untick one if the game "
+                        + "flickers, looks wrong or closes.");
+        toggle(panel, PERF_OVERLAP_GPU, false, "Overlap graphics work (test)",
+                "Lets a Mali graphics chip prepare shapes while it still paints. Untick it if "
+                        + "pictures flicker or look wrong.");
+        toggle(panel, PERF_FAST_COPY, false, "Faster draw copy (test)",
+                "Saves a little processor time on every object drawn. The picture should be "
+                        + "the same.");
+        toggle(panel, PERF_FAST_MATH, false, "Fast shader math (test)",
+                "Simpler maths on the graphics chip. May be faster. Untick it if light or "
+                        + "shadows look wrong.");
+        toggle(panel, PERF_SWAP_PICTURES, false, "Swap instead of copy (test)",
+                "Moves finished pictures without copying them. May be faster. Untick it if "
+                        + "the picture looks wrong.");
+        toggle(panel, PERF_LAZY_RESOLVES, false, "Skip unused copies (test)",
+                "Skips picture copies the game has not used lately. A reflection or effect "
+                        + "may show one old frame when it comes back.");
+        toggle(panel, PERF_CALM_TIMER, false, "Calm timer thread (test)",
+                "Stops an internal timer from keeping part of a processor core busy all the "
+                        + "time.");
+        toggle(panel, PERF_OLD_DRAWING, false, "Old drawing method",
+                "Uses the older, usually slower way of drawing. Only turn it on if the game "
+                        + "stutters, freezes or looks wrong.");
+
+        section(panel, "Bug reports", "For finding problems. Leave these off to just play.");
+        toggle(panel, PERF_SAFE_MODE, false, "Safe mode (for bug reports)",
+                "Turns off the port's speed shortcuts and gameplay tweaks. Slower. If a bug "
+                        + "is gone in safe mode, mention it in your report.");
+        toggle(panel, PERF_GPU_TIMES, false, "GPU time report",
+                "Writes to the log which drawing costs the graphics chip the most.");
+        toggle(panel, PERF_TIME_REPORT, false, "Full time report",
+                "Writes to the debug log where all the time goes, every 20 seconds. Start the "
+                        + "game with Play (Debug Log).");
+    }
+
+    // ------------------------------------------------------------ easy setups
+
+    /** Every setting that changes the picture, back to default; tests and sound stay. */
+    private android.content.SharedPreferences.Editor resetPicture(
+            android.content.SharedPreferences perf) {
+        android.content.SharedPreferences.Editor edit = perf.edit();
+        for (GameSettings.Choice choice : GameSettings.ALL) {
+            edit.remove(GameSettings.PREFERENCE_PREFIX + choice.name);
+        }
+        for (String key : new String[] {PERF_MAX_FPS, PERF_TINY, PERF_HALF_DRAW_DISTANCE,
+                PERF_SHADOWS_OFF, PERF_SHADOWS_HALF_RATE, PERF_FEWER_SHADOWS, PERF_FULL_SHADOWS,
+                PERF_WATER_REFLECTIONS, PERF_OTHER_REFLECTIONS}) {
+            edit.remove(key);
+        }
+        return edit;
+    }
+
+    private static void pick(android.content.SharedPreferences.Editor edit,
+            GameSettings.Choice choice, String value) {
+        edit.putString(GameSettings.PREFERENCE_PREFIX + choice.name, value);
+    }
+
+    private void applyBestLooks(android.content.SharedPreferences perf) {
+        android.content.SharedPreferences.Editor edit = resetPicture(perf);
+        pick(edit, GameSettings.RESOLUTION, "720");
+        pick(edit, GameSettings.ANTI_ALIASING, "fxaa");
+        pick(edit, GameSettings.TEXTURE_FILTERING, "trilinear");
+        pick(edit, GameSettings.ANISOTROPY, "4x");
+        pick(edit, GameSettings.DRAW_DISTANCE, "1.0");
+        pick(edit, GameSettings.TRAFFIC, "0.7");
+        pick(edit, GameSettings.PARKED, "0.7");
+        pick(edit, GameSettings.PEDESTRIANS, "0.7");
+        pick(edit, GameSettings.SCENARIO_PEDESTRIANS, "0.7");
+        pick(edit, GameSettings.SHADOW_SIZE, "256");
+        pick(edit, GameSettings.REFLECTION_DISTANCE, "original");
+        edit.putBoolean(PERF_FULL_SHADOWS, true).apply();
+    }
+
+    private void applyFaster(android.content.SharedPreferences perf) {
+        android.content.SharedPreferences.Editor edit = resetPicture(perf);
+        pick(edit, GameSettings.RESOLUTION, "480");
+        pick(edit, GameSettings.ANTI_ALIASING, "off");
+        pick(edit, GameSettings.ANISOTROPY, "1x");
+        pick(edit, GameSettings.DRAW_DISTANCE, "0.7");
+        pick(edit, GameSettings.TRAFFIC, "0.2");
+        pick(edit, GameSettings.PARKED, "0.2");
+        pick(edit, GameSettings.PEDESTRIANS, "0.2");
+        pick(edit, GameSettings.SCENARIO_PEDESTRIANS, "0.2");
+        pick(edit, GameSettings.SHADOW_SIZE, "128");
+        edit.putInt(PERF_WATER_REFLECTIONS, 2).putInt(PERF_OTHER_REFLECTIONS, 2).apply();
+    }
+
+    /** The picked game settings as arguments. */
+    private String[] chosenArguments(android.content.SharedPreferences perf) {
+        List<String> arguments = new ArrayList<>();
+        for (GameSettings.Choice choice : GameSettings.ALL) {
+            String argument = choice.argument(
+                    perf.getString(GameSettings.PREFERENCE_PREFIX + choice.name, ""));
+            if (argument != null) arguments.add(argument);
+        }
+        return arguments.toArray(new String[0]);
+    }
+
+    // ------------------------------------------------------------ setting rows
+
+    private void section(LinearLayout panel, String name, String about) {
+        TextView heading = text(name, 17, R.color.picker_text);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setTextColor(0xFF3FA9F5);
+        panel.addView(heading, matchWrap(dp(20)));
+        if (about != null) {
+            panel.addView(text(about, 12, R.color.picker_muted), matchWrap(dp(2)));
+        }
+    }
+
+    private void preset(LinearLayout panel, android.app.Dialog dialog, String name,
+            String about, Runnable apply) {
+        TextView row = row(panel, name, about);
+        row.setOnClickListener(v -> {
+            apply.run();
+            toast(name + " chosen.");
+            reopenSettings(dialog);
+        });
+    }
+
+    /** An on/off switch, saved as soon as it changes. */
+    private void toggle(LinearLayout panel, String key, boolean byDefault, String label,
+            String note) {
+        android.content.SharedPreferences perf = perfTestPreferences();
+        android.widget.CheckBox box = styledCheck(label, note, perf.getBoolean(key, byDefault));
+        box.setOnCheckedChangeListener((view, on) -> perf.edit().putBoolean(key, on).apply());
+        panel.addView(box, matchWrap(dp(4)));
+    }
+
+    private void gameChoice(LinearLayout panel, GameSettings.Choice choice) {
+        String key = GameSettings.PREFERENCE_PREFIX + choice.name;
+        android.content.SharedPreferences perf = perfTestPreferences();
+        choiceRow(panel, choice.title, choice.description, choice.labels,
+                choice.indexOf(perf.getString(key, "")),
+                i -> perf.edit().putString(key, choice.values[i]).apply());
+    }
+
+    // Every frame / every 2nd / every 3rd frame / off.
+    private void intervalRow(LinearLayout panel, String key, String label, String note) {
+        String[] labels = {"Every frame (default)", "Every 2nd frame", "Every 3rd frame", "Off"};
+        int[] intervals = {1, 2, 3, 0};
+        android.content.SharedPreferences perf = perfTestPreferences();
+        int saved = perf.getInt(key, 1);
+        int selected = 0;
+        for (int i = 0; i < intervals.length; ++i) if (intervals[i] == saved) selected = i;
+        choiceRow(panel, label, note, labels, selected,
+                i -> perf.edit().putInt(key, intervals[i]).apply());
+    }
+
+    /** A setting with a list of values: shows the current one, tap to pick another. */
+    private void choiceRow(LinearLayout panel, String label, String note, String[] labels,
+            int selected, java.util.function.IntConsumer onPick) {
+        int[] current = {selected};
+        TextView row = row(panel, label + ":  " + labels[selected], note);
+        row.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle(label)
+                .setSingleChoiceItems(labels, current[0], (dialog, which) -> {
+                    current[0] = which;
+                    onPick.accept(which);
+                    row.setText(rowText(label + ":  " + labels[which], note));
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show());
+    }
+
+    private TextView row(LinearLayout panel, String label, String note) {
+        TextView row = new TextView(this);
+        row.setText(rowText(label, note));
+        row.setTextColor(color(R.color.picker_text));
+        row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        row.setPadding(dp(10), dp(8), dp(10), dp(8));
+        row.setBackground(focusBackground(0x22FFFFFF));
+        row.setFocusable(true);
+        row.setClickable(true);
+        panel.addView(row, matchWrap(dp(6)));
+        return row;
+    }
+
+    /** A label with its explanation under it, smaller and muted. */
+    private CharSequence rowText(String label, String note) {
         android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder(label);
         text.append('\n');
         int start = text.length();
@@ -1360,7 +1607,13 @@ public class LauncherActivity extends Activity {
         text.setSpan(new android.text.style.RelativeSizeSpan(0.8f), start, text.length(), 0);
         text.setSpan(new android.text.style.ForegroundColorSpan(color(R.color.picker_muted)),
                 start, text.length(), 0);
-        box.setText(text);
+        return text;
+    }
+
+    /** A check box in the launcher's style: label, muted note, gamepad focus outline. */
+    private android.widget.CheckBox styledCheck(String label, String note, boolean checked) {
+        android.widget.CheckBox box = new android.widget.CheckBox(this);
+        box.setText(rowText(label, note));
         box.setTextColor(color(R.color.picker_text));
         box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         box.setPadding(dp(6), dp(8), dp(6), dp(8));
@@ -1368,37 +1621,6 @@ public class LauncherActivity extends Activity {
         box.setFocusable(true);
         box.setChecked(checked);
         return box;
-    }
-
-    // Every frame / every 2nd / every 3rd frame / off; radio ids are base + 10 + interval.
-    private RadioGroup intervalChoice(LinearLayout panel, String title, int current, int idBase) {
-        TextView heading = text(title, 15, R.color.picker_text);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        panel.addView(heading, matchWrap(dp(14)));
-        RadioGroup group = new RadioGroup(this);
-        String[] labels = {"Every frame", "Every 2nd frame", "Every 3rd frame", "Off"};
-        int[] intervals = {1, 2, 3, 0};
-        for (int i = 0; i < labels.length; ++i) {
-            RadioButton choice = new RadioButton(this);
-            choice.setId(idBase + 10 + intervals[i]);
-            choice.setText(labels[i]);
-            choice.setTextColor(color(R.color.picker_text));
-            choice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            choice.setPadding(dp(6), dp(6), dp(6), dp(6));
-            choice.setBackground(focusBackground(Color.TRANSPARENT));
-            choice.setFocusable(true);
-            group.addView(choice);
-        }
-        boolean known = false;
-        for (int interval : intervals) known |= interval == current;
-        group.check(idBase + 10 + (known ? current : 1));
-        panel.addView(group, matchWrap(dp(4)));
-        return group;
-    }
-
-    private static int checkedInterval(RadioGroup group, int idBase) {
-        int interval = group.getCheckedRadioButtonId() - idBase - 10;
-        return interval >= 0 && interval <= 3 ? interval : 1;
     }
 
     private void play(boolean debugLog) {
@@ -1477,6 +1699,7 @@ public class LauncherActivity extends Activity {
                     intent.putExtra(LibertyActivity.EXTRA_PINNING,
                             perf.getBoolean(PERF_PINNING, false));
                 }
+                intent.putExtra(LibertyActivity.EXTRA_CHOICES, chosenArguments(perf));
                 intent.putExtra(LibertyActivity.EXTRA_SAFE_MODE, perf.getBoolean(PERF_SAFE_MODE, false));
                 intent.putExtra(LibertyActivity.EXTRA_WATER_REFLECTION_INTERVAL,
                         perf.getInt(PERF_WATER_REFLECTIONS, 1));
