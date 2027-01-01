@@ -949,3 +949,25 @@ Same function family as the 26 Dec crashes, before the newer test switches exist
 
 Checked here: launcher Java compiles against API 23 with newer calls stubbed; 26 host checks of
 the cleanup, choice and phone-check logic pass. The C++ change is compiled only by CI.
+
+## 2026-01-01: Check locked models once per frame (**switch, off by default; not run on the phone**)
+
+Asked for by the user: less CPU work by removing something.
+
+- In the 31 Dec time report the game's drawing thread spends about 6 ms of a 45 ms frame in
+  `memcmp <- CaptureBufferResource` (full vertex/index buffer compares). The report does not say
+  whether they are buffers the game keeps locked (compared on **every** draw) or buffers unlocked
+  since the last capture. Almost no copy or hash cost sits beside it, so the data is mostly equal.
+- New `gta4_native_locked_buffer_once_per_frame` (launcher: Settings > Extra speed tests >
+  "Check models once per frame"): a locked buffer that was not unlocked since is compared once per
+  frame. Risk: a write made through an open lock between two draws of one frame shows one frame
+  late. If the 6 ms is mostly unlocked buffers, the switch gains nothing.
+- New log line every 120 frames, `model-checks/frame: locked=.. changed-mid-frame=..
+  edited=.. skipped=..`. `locked` and `edited` are full compares (count and MB);
+  `changed-mid-frame` (switch off) counts exactly the cases the switch would have missed.
+- Also considered: dropping the clip-plane draws Mali throws away. Only about 55 a frame, not
+  worth it.
+
+Files: `graphics_system.cpp`, `LauncherActivity.java`, `LibertyActivity.java`.
+Checked here: launcher Java compiles against API 23 with newer calls stubbed. The C++ is compiled
+only by CI. No performance result yet.

@@ -1213,6 +1213,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_CALM_TIMER = "calm_timer";
     private static final String PERF_OVERLAP_GPU = "overlap_gpu";
     private static final String PERF_FAST_COPY = "fast_copy";
+    private static final String PERF_MODELS_ONCE = "models_once_per_frame";
     private static final String PERF_FAST_MATH = "fast_math";
     private static final String PERF_FEWER_SHADOWS = "fewer_shadows";
     private static final String PERF_SWAP_PICTURES = "swap_pictures";
@@ -1427,6 +1428,9 @@ public class LauncherActivity extends Activity {
         toggle(panel, PERF_FAST_COPY, false, "Faster draw copy (test)",
                 "Saves a little processor time on every object drawn. The picture should be "
                         + "the same.");
+        toggle(panel, PERF_MODELS_ONCE, false, "Check models once per frame (test)",
+                "Less processor work: some 3D models are no longer re-checked for every "
+                        + "object. Untick it if shapes flicker, vanish or look stretched.");
         toggle(panel, PERF_FAST_MATH, false, "Fast shader math (test)",
                 "Simpler maths on the graphics chip. May be faster. Untick it if light or "
                         + "shadows look wrong.");
@@ -1684,6 +1688,8 @@ public class LauncherActivity extends Activity {
                         perf.getBoolean(PERF_OVERLAP_GPU, false));
                 intent.putExtra(LibertyActivity.EXTRA_FAST_COPY,
                         perf.getBoolean(PERF_FAST_COPY, false));
+                intent.putExtra(LibertyActivity.EXTRA_MODELS_ONCE,
+                        perf.getBoolean(PERF_MODELS_ONCE, false));
                 intent.putExtra(LibertyActivity.EXTRA_FAST_MATH,
                         perf.getBoolean(PERF_FAST_MATH, false));
                 intent.putExtra(LibertyActivity.EXTRA_SWAP_PICTURES,

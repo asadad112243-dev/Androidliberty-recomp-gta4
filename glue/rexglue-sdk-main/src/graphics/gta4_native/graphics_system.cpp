@@ -313,6 +313,10 @@ REXCVAR_DEFINE_BOOL(gta4_native_vertex_texture_trace, false, "GTA IV/Diagnostics
 REXCVAR_DEFINE_BOOL(gta4_native_buffer_validation_per_frame, true, "GTA IV/Graphics/Native Renderer",
                     "Check a clean vertex/index buffer's shadow copy against guest memory once per "
                     "frame, not on every draw that uses it");
+REXCVAR_DEFINE_BOOL(gta4_native_locked_buffer_once_per_frame, false, "GTA IV/Performance",
+                    "Compare a vertex/index buffer the game keeps locked with its copy once per "
+                    "frame, not on every draw. A change made between two draws of one frame is "
+                    "seen the next frame");
 REXCVAR_DEFINE_BOOL(gta4_native_assembly_constant_bound, true, "GTA IV/Graphics/Native Renderer",
                     "Size the frame's constant arena from counts kept while the worker assembles "
                     "the frame, instead of walking every command before recording");
@@ -1111,6 +1115,17 @@ std::atomic<uint64_t> g_depth_kept_attached{0};
 std::array<std::atomic<uint64_t>, 4> g_materializations{};
 std::atomic<uint64_t> g_materializations_skipped{0};
 std::atomic<uint64_t> g_indexed_draws_merged{0};
+// Full vertex/index buffer compares in CaptureBufferResource, by why they run:
+// the buffer is still locked by the game (every draw) or it was unlocked since
+// the capture. "Changed" counts locked buffers that differ from a copy already
+// checked this frame, which is what checking once a frame would miss.
+std::atomic<uint64_t> g_model_checks_locked{0};
+std::atomic<uint64_t> g_model_check_bytes_locked{0};
+std::atomic<uint64_t> g_model_checks_locked_changed{0};
+std::atomic<uint64_t> g_model_checks_edited{0};
+std::atomic<uint64_t> g_model_check_bytes_edited{0};
+std::atomic<uint64_t> g_model_checks_skipped{0};
+std::atomic<uint64_t> g_model_check_bytes_skipped{0};
 std::atomic<uint64_t> g_draw_state_kept{0};
 std::atomic<uint64_t> g_resolve_swaps_planned{0}, g_resolve_swaps_fast{0};
 std::atomic<uint64_t> g_present_from_surface{0};
@@ -5751,6 +5766,7 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
   }
   std::shared_ptr<const NativeBufferResource> matching_cache_entry;
   bool can_reuse_clean_capture = false;
+  bool handle_dirty = false;
   {
     std::lock_guard lock(buffer_resource_mutex_);
     const auto existing = buffer_resources_.find(handle);
@@ -5761,15 +5777,34 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
     if (metadata_matches) {
       matching_cache_entry = existing->second;
     }
+    handle_dirty = dirty_buffer_handles_.contains(handle);
     can_reuse_clean_capture =
-        CanReuseNativeBufferCapture(cache_present, dirty_buffer_handles_.contains(handle),
-                                     metadata_matches) &&
+        CanReuseNativeBufferCapture(cache_present, handle_dirty, metadata_matches) &&
         !metadata->guest_locked && !buffer_fast_path_disabled_.load(std::memory_order_relaxed);
   }
 
   const uint8_t* data = memory_->TranslateVirtual<const uint8_t*>(data_address);
   if (!data) {
     return reject("payload-translation", flags, data_address, data_size);
+  }
+  // A buffer the game keeps locked is compared on every draw that uses it. An
+  // unlock dirties the handle, so without one the only thing a second compare in
+  // the same frame can find is a write made through the still-open lock.
+  const bool locked_compare = matching_cache_entry && metadata->guest_locked && !handle_dirty &&
+                              !buffer_fast_path_disabled_.load(std::memory_order_relaxed);
+  const bool checked_this_frame =
+      locked_compare && matching_cache_entry->last_used_frame.load(std::memory_order_relaxed) ==
+                            g_native_memory_profile_event_frame.load(std::memory_order_relaxed);
+  if (checked_this_frame && REXCVAR_GET(gta4_native_locked_buffer_once_per_frame)) {
+    g_model_checks_skipped.fetch_add(1, std::memory_order_relaxed);
+    g_model_check_bytes_skipped.fetch_add(data_size, std::memory_order_relaxed);
+    return matching_cache_entry;
+  }
+  if (!can_reuse_clean_capture && matching_cache_entry) {
+    auto& checks = locked_compare ? g_model_checks_locked : g_model_checks_edited;
+    auto& bytes = locked_compare ? g_model_check_bytes_locked : g_model_check_bytes_edited;
+    checks.fetch_add(1, std::memory_order_relaxed);
+    bytes.fetch_add(data_size, std::memory_order_relaxed);
   }
   // Dirty notifications are conservative, and the session fallback requires
   // full validation. Compare against the immutable capture before allocating a
@@ -5787,6 +5822,8 @@ Gta4NativeGraphicsSystem::CaptureBufferResource(uint32_t handle) {
       remember(matching_cache_entry);
       return matching_cache_entry;
     }
+  } else if (checked_this_frame) {
+    g_model_checks_locked_changed.fetch_add(1, std::memory_order_relaxed);
   }
   if (can_reuse_clean_capture) {
     const auto& clean_cache_entry = matching_cache_entry;
@@ -7594,6 +7631,17 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
                                   g_materializations[3].exchange(0) / 120.0,
                                   g_materializations_skipped.exchange(0) / 120.0,
                                   g_indexed_draws_merged.exchange(0) / 120.0);
+              __android_log_print(
+                  ANDROID_LOG_WARN, "LibertyRecomp",
+                  "model-checks/frame: locked=%.1f (%.2fMB) changed-mid-frame=%.2f "
+                  "edited=%.1f (%.2fMB) skipped=%.1f (%.2fMB)",
+                  g_model_checks_locked.exchange(0) / 120.0,
+                  g_model_check_bytes_locked.exchange(0) / 120.0 / 1048576.0,
+                  g_model_checks_locked_changed.exchange(0) / 120.0,
+                  g_model_checks_edited.exchange(0) / 120.0,
+                  g_model_check_bytes_edited.exchange(0) / 120.0 / 1048576.0,
+                  g_model_checks_skipped.exchange(0) / 120.0,
+                  g_model_check_bytes_skipped.exchange(0) / 120.0 / 1048576.0);
               {
                 std::string a2, a11;
                 for (uint32_t i = 0; i < g_resolve_swap_rejects.size(); ++i) {
