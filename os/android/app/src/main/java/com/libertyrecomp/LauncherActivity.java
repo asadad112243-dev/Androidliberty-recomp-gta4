@@ -1202,6 +1202,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_THERMAL_GUARD = "thermal_guard";
     private static final String PERF_MAX_FPS = "max_fps";
     private static final String PERF_PINNING = "pinning";
+    private static final String PERF_PIN_DRAWING = "pin_drawing";
     private static final String PERF_HUD = "hud";
     private static final String PERF_SPEED_BOOST = "speed_boost";
     private static final String PERF_NO_SCREEN_WAIT = "no_screen_wait";
@@ -1391,6 +1392,9 @@ public class LauncherActivity extends Activity {
             toggle(panel, PERF_PINNING, false, "Fast-core pinning",
                     "Keeps the two threads that draw the game on the two fast processor "
                             + "cores. Try it off and on, and keep the faster one.");
+            toggle(panel, PERF_PIN_DRAWING, false, "Only game drawing on a fast core (test)",
+                    "Keeps the one thread that usually limits FPS on a fast core. When on, "
+                            + "it replaces \"Fast-core pinning\".");
         }
         toggle(panel, PERF_SUSTAINED, false, "Sustained performance mode",
                 "Asks Android for a steady speed the phone can hold without overheating "
@@ -1704,6 +1708,8 @@ public class LauncherActivity extends Activity {
                 if (!LibertyActivity.isAdrenoGpu()) {
                     intent.putExtra(LibertyActivity.EXTRA_PINNING,
                             perf.getBoolean(PERF_PINNING, false));
+                    intent.putExtra(LibertyActivity.EXTRA_PIN_DRAWING,
+                            perf.getBoolean(PERF_PIN_DRAWING, false));
                 }
                 intent.putExtra(LibertyActivity.EXTRA_CHOICES, chosenArguments(perf));
                 intent.putExtra(LibertyActivity.EXTRA_SAFE_MODE, perf.getBoolean(PERF_SAFE_MODE, false));

@@ -997,3 +997,18 @@ Read from the two 31 Dec logs (360p), for whoever works on speed next:
   report switches all cost some CPU. Play with them off to judge smoothness.
 
 Checked here: host `clang++ -fsyntax-only` of `graphics_system.cpp`.
+
+### 2027-01-01: switch to pin only the drawing thread (not run on the phone)
+
+Log `liberty-debug-20270101-131800` (360p, many test switches on at once, sound on fast cores):
+- Heavy part: 60-69 ms a frame, graphics chip 37-41 ms. The processor is the limit.
+- The guest drawing thread (XThread5CDF8500 here) was 52 ms running and 13 ms waiting for a
+  core in a 69 ms frame, on the fast cores only 41% of that time.
+- Audio Helper: 38 ms a frame, all on the fast cores.
+- `model-checks/frame`: locked=0, skipped=0. The once-per-frame switch had nothing to skip.
+
+Added launcher switch "Only game drawing on a fast core (test)" (off by default, non-Adreno):
+passes `--gta4_thread_pinning=1`, which holds only the presenting thread on cores 6,7. The
+recorder stays free, so it does not compete with the sound helper for the two fast cores.
+Expected to help but not measured. The log line `thread-pinning: cores 6,7 for <thread>`
+shows which thread was pinned. To undo: revert this commit or leave the switch off.

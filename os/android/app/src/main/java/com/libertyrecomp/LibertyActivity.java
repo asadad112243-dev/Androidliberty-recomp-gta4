@@ -103,6 +103,8 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_MAX_FPS = "perf_max_fps";
     /** Launcher "Fast-core pinning" (non-Adreno only). */
     static final String EXTRA_PINNING = "perf_pinning";
+    /** Launcher "Only game drawing on a fast core": pinning of that one thread. */
+    static final String EXTRA_PIN_DRAWING = "perf_pin_drawing";
     /** Launcher "Show FPS on screen", see {@link PerformanceHud}. */
     static final String EXTRA_HUD = "perf_hud";
     /** Launcher "Full processor speed": see android_perf_hint_boost. */
@@ -412,6 +414,11 @@ public class LibertyActivity extends SDLActivity {
             arguments.removeIf(a -> a.startsWith("--gta4_thread_pinning="));
             arguments.add("--gta4_thread_pinning="
                     + (intent.getBooleanExtra(EXTRA_PINNING, false) ? 2 : 0));
+        }
+        // Wins over "Fast-core pinning": the other fast core stays for the sound helper.
+        if (intent.getBooleanExtra(EXTRA_PIN_DRAWING, false)) {
+            arguments.removeIf(a -> a.startsWith("--gta4_thread_pinning="));
+            arguments.add("--gta4_thread_pinning=1");
         }
         if (intent.hasExtra(EXTRA_SPEED_BOOST)) {
             arguments.removeIf(x -> x.startsWith("--android_perf_hint_boost="));
