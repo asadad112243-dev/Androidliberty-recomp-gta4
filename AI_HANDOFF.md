@@ -1012,3 +1012,20 @@ passes `--gta4_thread_pinning=1`, which holds only the presenting thread on core
 recorder stays free, so it does not compete with the sound helper for the two fast cores.
 Expected to help but not measured. The log line `thread-pinning: cores 6,7 for <thread>`
 shows which thread was pinned. To undo: revert this commit or leave the switch off.
+
+## 2027-01-02: Check unchanged models every 8th frame (**switch, off by default; not run on the phone**)
+
+Result of the locked-buffer switch (log `liberty-debug-20270101-131800`, switch on):
+`locked=0 edited=0.1 skipped=0`. It had nothing to do; the guess about the compare cost was wrong.
+The `memcmp` in `CaptureBufferResource` (1.4-1.9 ms of the drawing thread's 38-52 ms in that log)
+is the once-per-frame **sample** compare of unchanged buffers.
+
+- Removed the locked-buffer shortcut, `gta4_native_locked_buffer_once_per_frame` and its counters.
+- New `gta4_native_lighter_model_checks`, on the same launcher switch, now "Check models less
+  often": an unchanged buffer is sampled every 8th frame. Unlocks still dirty it at once. The
+  sample only looks for writes made without an unlock; no log so far has a
+  `buffer shadow mismatch`. Expected gain is at most about 2 ms a frame; not measured.
+- Log line is now `model-checks/frame: sampled=.. skipped=..`.
+
+Checked here: launcher Java compiles against API 23 with newer calls stubbed. The C++ is compiled
+only by CI.

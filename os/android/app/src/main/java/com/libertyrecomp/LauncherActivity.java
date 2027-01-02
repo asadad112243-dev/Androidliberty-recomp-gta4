@@ -1432,9 +1432,10 @@ public class LauncherActivity extends Activity {
         toggle(panel, PERF_FAST_COPY, false, "Faster draw copy (test)",
                 "Saves a little processor time on every object drawn. The picture should be "
                         + "the same.");
-        toggle(panel, PERF_MODELS_ONCE, false, "Check models once per frame (test)",
-                "Less processor work: some 3D models are no longer re-checked for every "
-                        + "object. Untick it if shapes flicker, vanish or look stretched.");
+        toggle(panel, PERF_MODELS_ONCE, false, "Check models less often (test)",
+                "Less processor work: a 3D model that did not change is re-checked every 8th "
+                        + "frame instead of every frame. Untick it if shapes flicker, vanish "
+                        + "or look stretched.");
         toggle(panel, PERF_FAST_MATH, false, "Fast shader math (test)",
                 "Simpler maths on the graphics chip. May be faster. Untick it if light or "
                         + "shadows look wrong.");

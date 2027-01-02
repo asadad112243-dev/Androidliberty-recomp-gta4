@@ -145,10 +145,10 @@ public class LibertyActivity extends SDLActivity {
     /** Launcher "Faster draw copy": see gta4_native_fast_draw_copy. */
     static final String EXTRA_FAST_COPY = "perf_fast_copy";
     private static final String[] FAST_COPY_ARGUMENTS = {"--gta4_native_fast_draw_copy=true"};
-    /** Launcher "Check models once per frame": gta4_native_locked_buffer_once_per_frame. */
+    /** Launcher "Check models less often": gta4_native_lighter_model_checks. */
     static final String EXTRA_MODELS_ONCE = "perf_models_once";
     private static final String[] MODELS_ONCE_ARGUMENTS = {
-            "--gta4_native_locked_buffer_once_per_frame=true"};
+            "--gta4_native_lighter_model_checks=true"};
     /** Launcher "Swap instead of copy": see gta4_native_resolve_swap. */
     static final String EXTRA_SWAP_PICTURES = "perf_swap_pictures";
     private static final String[] SWAP_PICTURES_ARGUMENTS = {"--gta4_native_resolve_swap=true"};
@@ -925,6 +925,7 @@ public class LibertyActivity extends SDLActivity {
             "gta4_native_fragment_only_barriers = true",
             "gta4_native_fast_draw_copy = true",
             "gta4_native_locked_buffer_once_per_frame = true",
+            "gta4_native_lighter_model_checks = true",
     };
 
     /**
