@@ -1029,3 +1029,21 @@ is the once-per-frame **sample** compare of unchanged buffers.
 
 Checked here: launcher Java compiles against API 23 with newer calls stubbed. The C++ is compiled
 only by CI.
+
+## 2027-01-02: Drop tiny shadow draws at submission (**switch, off by default; not run on the phone**)
+
+Log `liberty-debug-20270101-131800`, `skips/frame: shadow-culled=780-1040`: that many draws a
+frame are captured by the drawing thread, processed by the worker, and then left out by the
+recorder (`gta4_native_shadow_min_indices`, 300 by default on Mali, 1000 with "Fewer small
+shadows"). The same frames record about 800-1400 draws in the 800x360 passes.
+
+- New `gta4_native_early_shadow_cull` (launcher "Skip tiny shadows early (test)"):
+  `DropSmallShadowDraw` drops those draws in `SubmitTitleCommand`, before the copy.
+- The dropped draw's dirty words are ORed into the next captured draw or clear of that
+  device, so no constant or state change is lost.
+- Kept as before: the first small draw of each shadow map in a frame (the half-rate scan
+  finds maps by their draws), registered reflection surfaces, lighting draws, snapshot or
+  compare state transport, and diagnostics.
+- `skips/frame` now ends with `early-shadow-dropped=`; `shadow-culled` still counts both.
+- The picture should be the same. Wrong lights, colours or object positions with the switch
+  on would mean a change was lost: turn it off. The frame-time gain is not measured.

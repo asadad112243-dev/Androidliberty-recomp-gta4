@@ -2030,6 +2030,12 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::shared_ptr<const NativePipelineState> SnapshotPipeline(const NativeCommand&, bool);
   NativeOwnedCommands<NativeCommand> current_frame_;
   DirtyStateDelta producer_dirty_delta_;     // command_capture_mutex_
+  // DropSmallShadowDraw, all under command_capture_mutex_.
+  bool DropSmallShadowDraw(const void* command, size_t command_size);
+  uint32_t producer_dropped_dirty_device_ = 0;
+  std::array<uint64_t, 5> producer_dropped_dirty_{};
+  std::vector<uint32_t> producer_shadow_maps_seen_;  // This frame.
+  std::unordered_set<uint32_t> producer_reflection_surfaces_;
   struct CapacityPointerHash {
     size_t operator()(uintptr_t value) const noexcept { return size_t(NativeMixHash(value)); }
   };

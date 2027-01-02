@@ -160,6 +160,10 @@ public class LibertyActivity extends SDLActivity {
     static final String EXTRA_FEWER_SHADOWS = "perf_fewer_shadows";
     private static final String[] FEWER_SHADOWS_ARGUMENTS = {
             "--gta4_native_shadow_min_indices=1000"};
+    /** Launcher "Skip tiny shadows early": see gta4_native_early_shadow_cull. */
+    static final String EXTRA_EARLY_SHADOW_CULL = "perf_early_shadow_cull";
+    private static final String[] EARLY_SHADOW_CULL_ARGUMENTS = {
+            "--gta4_native_early_shadow_cull=true"};
     /** Launcher "Half-rate sun shadows": see gta4_native_shadow_interval. */
     static final String EXTRA_SHADOWS_HALF_RATE = "perf_shadows_half_rate";
     /** Launcher "Skip unused copies": see gta4_native_lazy_resolves. */
@@ -461,6 +465,9 @@ public class LibertyActivity extends SDLActivity {
         // After the small shadows above, which set a lower limit.
         if (intent.getBooleanExtra(EXTRA_FEWER_SHADOWS, false)) {
             override(arguments, FEWER_SHADOWS_ARGUMENTS);
+        }
+        if (intent.getBooleanExtra(EXTRA_EARLY_SHADOW_CULL, false)) {
+            override(arguments, EARLY_SHADOW_CULL_ARGUMENTS);
         }
         // Last, so it wins over args.txt and the choices above.
         if (intent.getBooleanExtra(EXTRA_MAX_FPS, false)) {

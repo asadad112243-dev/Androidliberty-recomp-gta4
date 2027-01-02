@@ -1217,6 +1217,7 @@ public class LauncherActivity extends Activity {
     private static final String PERF_MODELS_ONCE = "models_once_per_frame";
     private static final String PERF_FAST_MATH = "fast_math";
     private static final String PERF_FEWER_SHADOWS = "fewer_shadows";
+    private static final String PERF_EARLY_SHADOW_CULL = "early_shadow_cull";
     private static final String PERF_SWAP_PICTURES = "swap_pictures";
     private static final String PERF_SOUND_FAST_CORES = "sound_fast_cores";
     private static final String PERF_SOUND_BUFFER = "sound_buffer";
@@ -1362,6 +1363,10 @@ public class LauncherActivity extends Activity {
         }
         toggle(panel, PERF_FEWER_SHADOWS, false, "Fewer small shadows (test)",
                 "Faster: more small objects cast no shadow.");
+        toggle(panel, PERF_EARLY_SHADOW_CULL, false, "Skip tiny shadows early (test)",
+                "Less processor work for the same picture: shadows that are left out anyway "
+                        + "are dropped before they are prepared. Turn off if shadows or "
+                        + "lights look wrong.");
         toggle(panel, PERF_SHADOWS_HALF_RATE, false, "Half-rate sun shadows",
                 "Redraws sun shadows every other frame. Faster, but shadows may flicker or "
                         + "lag while you move. No effect while sun shadows are off.");
@@ -1701,6 +1706,8 @@ public class LauncherActivity extends Activity {
                         perf.getBoolean(PERF_SWAP_PICTURES, false));
                 intent.putExtra(LibertyActivity.EXTRA_FEWER_SHADOWS,
                         perf.getBoolean(PERF_FEWER_SHADOWS, false));
+                intent.putExtra(LibertyActivity.EXTRA_EARLY_SHADOW_CULL,
+                        perf.getBoolean(PERF_EARLY_SHADOW_CULL, false));
                 intent.putExtra(LibertyActivity.EXTRA_TINY_PICTURE,
                         perf.getBoolean(PERF_TINY, false));
                 intent.putExtra(LibertyActivity.EXTRA_SPEED_BOOST,

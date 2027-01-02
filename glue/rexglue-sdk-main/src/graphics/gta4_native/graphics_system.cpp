@@ -242,6 +242,10 @@ REXCVAR_DEFINE_BOOL(gta4_native_frame_timeline, false, "GTA IV/Diagnostics",
                     "Log per-frame stage times (guest present, worker handoff, recorder start, "
                     "queue submit, publish end) on CLOCK_MONOTONIC, to join with SurfaceFlinger's "
                     "frame-ready times");
+REXCVAR_DEFINE_BOOL(gta4_native_early_shadow_cull, false, "GTA IV/Performance",
+                    "Drop the small draws gta4_native_shadow_min_indices leaves out of the sun "
+                    "shadow map when the game submits them, before any work is done on them, "
+                    "instead of when the frame is recorded");
 REXCVAR_DEFINE_UINT32(gta4_native_shadow_min_indices, 0, "GTA IV/Graphics/Shadows",
                       "Skip indexed draws with fewer indices than this in the shadow map passes "
                       "(0 = draw everything)");
@@ -1106,6 +1110,7 @@ std::atomic<uint64_t> g_repeated_clears_skipped{0};
 std::atomic<uint64_t> g_water_reflections_skipped{0};
 std::atomic<uint64_t> g_water_reflection_draws_culled{0};
 std::atomic<uint64_t> g_shadow_draws_culled{0};
+std::atomic<uint64_t> g_shadow_draws_dropped_early{0};
 
 std::atomic<uint64_t> g_lazy_resolves_skipped{0};
 std::atomic<uint64_t> g_shadow_commands_skipped{0};
@@ -4399,6 +4404,10 @@ bool Gta4NativeGraphicsSystem::SubmitTitleCommand(uint32_t title_id, uint32_t ab
       CoalesceStateCommand(title_command, title_command_size)) {
     return true;
   }
+  if (!phone_envelope && !tv_envelope && !fire_envelope && !profile_transport &&
+      DropSmallShadowDraw(title_command, title_command_size)) {
+    return true;
+  }
   auto native_command_owner = native_command_pool_.Make();
   NativeCommand& native_command = *native_command_owner;
   if (!ValidateAndCopyCommand(title_command, title_command_size, native_command)) {
@@ -4525,6 +4534,71 @@ bool Gta4NativeGraphicsSystem::SubmitTitleCommand(uint32_t title_id, uint32_t ab
     std::memcpy(&present, title_command, sizeof(present));
     SignalGuestFrameComplete(present.device, present.submitted_frame);
   }
+  return true;
+}
+
+// The recorder leaves draws below gta4_native_shadow_min_indices out of the sun
+// shadow map, after the whole capture has been paid for on four threads. This
+// drops the same draws at submission. What a draw reports as changed since the
+// one before it must still reach the renderer, so it is kept for the next
+// captured draw, which reads those constants as they are by then. The first
+// small draw of each map in a frame is still captured: the recorder finds the
+// shadow maps it may reuse by looking at their draws.
+bool Gta4NativeGraphicsSystem::DropSmallShadowDraw(const void* command, size_t command_size) {
+  const uint32_t min_indices = REXCVAR_GET(gta4_native_shadow_min_indices);
+  if (!min_indices || command_size != sizeof(DrawIndexedPrimitiveCommand) ||
+      !REXCVAR_GET(gta4_native_early_shadow_cull)) {
+    return false;
+  }
+  const auto& draw = *static_cast<const DrawIndexedPrimitiveCommand*>(command);
+  if (draw.header.type != CommandType::kDrawIndexedPrimitive || draw.header.size != sizeof(draw) ||
+      draw.index_count >= min_indices || !draw.device ||
+      // The first draw of a device captures every constant.
+      draw.device != producer_initialized_constant_device_.load(std::memory_order_relaxed) ||
+      RequiresFullLightingConstants(draw.lighting)) {
+    return false;
+  }
+  const uint8_t* device_memory = memory_->TranslateVirtual<const uint8_t*>(draw.device);
+  if (!device_memory) {
+    return false;
+  }
+  const std::span<const uint8_t> device_state(device_memory, kGuestDeviceSize);
+  // A sun shadow map: depth only, square, 512 and up.
+  if (LoadGuestWord(device_state, kRenderTargetOffset)) {
+    return false;
+  }
+  const uint32_t depth_handle = LoadGuestWord(device_state, kDepthStencilOffset);
+  if (!depth_handle || producer_reflection_surfaces_.contains(depth_handle)) {
+    return false;
+  }
+  const SurfaceDescriptor depth = CaptureSurfaceDescriptor(depth_handle);
+  if (depth.width < 512 || depth.width != depth.height) {
+    return false;
+  }
+  if (std::find(producer_shadow_maps_seen_.begin(), producer_shadow_maps_seen_.end(),
+                depth_handle) == producer_shadow_maps_seen_.end()) {
+    producer_shadow_maps_seen_.push_back(depth_handle);
+    return false;
+  }
+  const std::string state_transport = REXCVAR_GET(gta4_native_state_transport);
+  if (state_transport == "snapshot" || state_transport == "compare" ||
+      REXCVAR_GET(gta4_validate_native_dirty_snapshots) ||
+      CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTrace) ||
+      CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeProbes) ||
+      CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeTranslucency) ||
+      CachedDiagnosticsEnabled(rex::diagnostics::Category::kTransition)) {
+    return false;
+  }
+  temporal_command_capture_.Capture(draw.device);
+  if (producer_dropped_dirty_device_ != draw.device) {
+    producer_dropped_dirty_device_ = draw.device;
+    producer_dropped_dirty_ = {};
+  }
+  for (size_t index = 0; index < draw.dirty_state.words.size(); ++index) {
+    producer_dropped_dirty_[index] |= draw.dirty_state.words[index];
+  }
+  g_shadow_draws_culled.fetch_add(1, std::memory_order_relaxed);
+  g_shadow_draws_dropped_early.fetch_add(1, std::memory_order_relaxed);
   return true;
 }
 
@@ -4931,6 +5005,7 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
          reflection.sample_count_override != 2 && reflection.sample_count_override != 4)) {
       return reject(header.type, "invalid-reflection-target");
     }
+    producer_reflection_surfaces_.insert(reflection.surface);
   } else if (header.type == CommandType::kUpdateEnvironmentalData) {
     const auto& update = *static_cast<const UpdateEnvironmentalDataCommand*>(command);
     const EnvironmentalDataV2& data = update.data;
@@ -5180,6 +5255,7 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
   if (header.type == CommandType::kPresent) {
     const auto& present = *static_cast<const PresentCommand*>(command);
     MarkFrameTimeline(present.submitted_frame, kTimelineGuestPresent);
+    producer_shadow_maps_seen_.clear();
     const auto frontbuffer_fetch =
         std::bit_cast<xenos::xe_gpu_texture_fetch_t>(present.frontbuffer_fetch);
     auto fetch_matches = [&frontbuffer_fetch](const NativeTextureResource& resource) {
@@ -5332,6 +5408,13 @@ bool Gta4NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_
       NativeDirtyWords dirty_words{};
       if (dirty_state) {
         dirty_words = dirty_state->words;
+      }
+      // Changes reported by draws DropSmallShadowDraw left out.
+      if (device == producer_dropped_dirty_device_) {
+        for (size_t index = 0; index < dirty_words.size(); ++index) {
+          dirty_words[index] |= producer_dropped_dirty_[index];
+        }
+        producer_dropped_dirty_ = {};
       }
       // The layout is constexpr: validate it once. The delta and its scratch
       // are producer members (command_capture_mutex_), reused across draws so
@@ -7596,7 +7679,7 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
                                   "kept-state=%.1f "
                                   "resolve-swaps=%.1f/%.1f present-from-surface=%.2f "
                                   "materialize draw/clear/rclear/other=%.1f/%.1f/%.1f/%.1f skipped=%.1f "
-                                  "indexed-merged=%.1f",
+                                  "indexed-merged=%.1f early-shadow-dropped=%.1f",
                                   g_invisible_draws_skipped.exchange(0) / 120.0,
                                   g_repeated_clears_skipped.exchange(0) / 120.0,
                                   g_water_reflections_skipped.exchange(0) / 120.0,
@@ -7615,7 +7698,8 @@ void Gta4NativeGraphicsSystem::RenderWorkerMain() {
                                   g_materializations[2].exchange(0) / 120.0,
                                   g_materializations[3].exchange(0) / 120.0,
                                   g_materializations_skipped.exchange(0) / 120.0,
-                                  g_indexed_draws_merged.exchange(0) / 120.0);
+                                  g_indexed_draws_merged.exchange(0) / 120.0,
+                                  g_shadow_draws_dropped_early.exchange(0) / 120.0);
               __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                                   "model-checks/frame: sampled=%.1f skipped=%.1f",
                                   g_model_checks_run.exchange(0) / 120.0,
