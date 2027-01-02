@@ -270,6 +270,16 @@ bool FunctionDispatcher::SetFunction(uint32_t guest_address, ::PPCFunc* func) {
   return nullptr;
 }
 
+std::vector<std::pair<uintptr_t, uint32_t>> FunctionDispatcher::SnapshotHostFunctions() {
+  std::lock_guard<std::recursive_mutex> lock(dispatch_mutex_);
+  std::vector<std::pair<uintptr_t, uint32_t>> functions;
+  functions.reserve(function_table_.size());
+  for (const auto& [guest, host] : function_table_) {
+    functions.emplace_back(reinterpret_cast<uintptr_t>(host), guest);
+  }
+  return functions;
+}
+
 uint32_t FunctionDispatcher::AllocateThunk(::PPCFunc* func, uint32_t caller_address) {
   std::lock_guard<std::recursive_mutex> lock(dispatch_mutex_);
   auto* mod = FindModuleByAddress(caller_address);

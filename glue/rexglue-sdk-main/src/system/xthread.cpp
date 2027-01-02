@@ -16,6 +16,8 @@
 
 #include <fmt/format.h>
 
+#include <rex/audio/sound_log.h>
+#include <rex/audio/wait_trace.h>
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/dbg.h>
@@ -669,6 +671,19 @@ void XThread::Execute() {
   // when another fiber switches back to the main execution context.
   main_fiber_ = rex::thread::Fiber::ConvertCurrentThread();
 
+#if REX_PLATFORM_ANDROID
+  // GTA IV's mixer wakes one helper thread, which does most of the sound work,
+  // and sleeps until it is done. The name is how "Sound on fast cores" finds it.
+  if (creation_params_.start_address == 0x821909D0) {
+    set_name("Audio Helper");
+    // Time its rounds only while recording: it takes hundreds of locks a round.
+    // Its idle wait returns to 0x82190A28.
+    if (rex::audio::sound_log::Active()) {
+      rex::audio::wait_trace::TraceHelper(&ctx->lr, &ctx->r1.u64, base, 0x82190A28);
+    }
+  }
+#endif
+
   // Execute the function
   REXSYS_NOISY_DEBUG("XThread::Execute - Calling function at {:08X}", address);
   func(*ctx, base);
@@ -1101,6 +1116,7 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable, uint64_t in
   }
   timeout_ms = chrono::Clock::ScaleGuestDurationMillis(timeout_ms);
   CheckTitleTermination();
+  rex::audio::wait_trace::Scope wait_scope(rex::audio::wait_trace::Kind::kSleep);
   if (alertable) {
     auto result = rex::thread::AlertableSleep(std::chrono::milliseconds(timeout_ms));
     CheckTitleTermination();

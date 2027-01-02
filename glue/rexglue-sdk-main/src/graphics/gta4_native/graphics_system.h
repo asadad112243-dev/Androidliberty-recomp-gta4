@@ -1726,6 +1726,14 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   void FinalizePlannedResolveSwaps();
   void UndoPlannedResolveSwaps();
   std::vector<PlannedResolveSwap> planned_resolve_swaps_;
+  // gta4_native_fragment_only_barriers. The stages that may read a picture once
+  // it is written: the pixel stage only, unless a vertex shader of the recorded
+  // frame reads it.
+  void BeginSampledReadStages(VkCommandBuffer command_buffer);
+  VkPipelineStageFlags SampledReadStages(std::span<const VkImageMemoryBarrier> barriers) const;
+  bool narrow_read_stages_ = false;
+  std::vector<uint64_t> vertex_sampled_textures_;
+  std::vector<uint64_t> previous_vertex_sampled_textures_;
   // Fragment stage for pipelines without a pixel shader but with color
   // attachments: writes nothing, instead of leaving the color undefined.
   VkShaderModule empty_fragment_module_ = VK_NULL_HANDLE;
@@ -2022,6 +2030,12 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::shared_ptr<const NativePipelineState> SnapshotPipeline(const NativeCommand&, bool);
   NativeOwnedCommands<NativeCommand> current_frame_;
   DirtyStateDelta producer_dirty_delta_;     // command_capture_mutex_
+  // DropSmallShadowDraw, all under command_capture_mutex_.
+  bool DropSmallShadowDraw(const void* command, size_t command_size);
+  uint32_t producer_dropped_dirty_device_ = 0;
+  std::array<uint64_t, 5> producer_dropped_dirty_{};
+  std::vector<uint32_t> producer_shadow_maps_seen_;  // This frame.
+  std::unordered_set<uint32_t> producer_reflection_surfaces_;
   struct CapacityPointerHash {
     size_t operator()(uintptr_t value) const noexcept { return size_t(NativeMixHash(value)); }
   };
@@ -2163,6 +2177,9 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   void ApplyFpsGuardLevel(uint32_t level);
   uint32_t fps_guard_level_ = 0;
   uint32_t fps_guard_applied_level_ = UINT32_MAX;
+  uint32_t fps_guard_environment_base_ = 1;
+  uint32_t fps_guard_environment_written_ = UINT32_MAX;
+  bool fps_guard_off_logged_ = false;
   uint64_t fps_guard_changed_tick_ = 0;
   uint64_t fps_guard_slow_since_tick_ = 0;
   uint64_t fps_guard_fast_since_tick_ = 0;

@@ -94,6 +94,31 @@ TEST_CASE("Light pass reuse rejects incompatible or newly active attachments",
   CHECK_FALSE(ReuseNativeLightingAttachments(active, setup));
 }
 
+TEST_CASE("A color draw without depth tests keeps the open depth attachment",
+          "[gta4-native][hotspot][attachments]") {
+  const auto active = LightingTarget();
+  auto draw = LightingTarget();
+  draw.depth_surface = {};
+  draw.depth_view = {};
+  draw.depth_format = VK_FORMAT_UNDEFINED;
+  draw.depth_stencil_attachment_active = false;
+  const auto color_only = draw;
+  REQUIRE_FALSE(NativeRenderingAttachmentsEqual(active, draw));
+  REQUIRE(KeepNativeDepthAttached(active, draw));
+  CHECK(NativeRenderingAttachmentsEqual(active, draw));
+  CHECK(draw.depth_surface == active.depth_surface);
+
+  auto other_color = color_only;
+  other_color.color_views[0] = Handle<VkImageView>(42);
+  CHECK_FALSE(KeepNativeDepthAttached(active, other_color));
+  auto other_size = color_only;
+  other_size.width = 64;
+  CHECK_FALSE(KeepNativeDepthAttached(active, other_size));
+  // The open scope has no depth to keep.
+  auto again = color_only;
+  CHECK_FALSE(KeepNativeDepthAttached(color_only, again));
+}
+
 NativeTextureUploadBatch::Upload Upload(uintptr_t id) {
   NativeTextureUploadBatch::Upload upload;
   upload.image = Handle<VkImage>(id);

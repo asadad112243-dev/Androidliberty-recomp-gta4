@@ -23,6 +23,10 @@
 #include <rex/ui/presenter.h>
 #include <rex/ui/window.h>
 
+#if REX_PLATFORM_ANDROID
+#include <android/log.h>
+#endif
+
 #if defined(REX_HAS_FIDELITYFX_RUNTIME) && REX_HAS_FIDELITYFX_RUNTIME
 #include <ffx_api/ffx_api.h>
 #include <ffx_api/ffx_upscale.h>
@@ -30,6 +34,10 @@
 
 REXCVAR_DEFINE_BOOL(host_present_from_non_ui_thread, true, "UI/Presenter",
                     "Allow presentation from non-UI thread");
+
+REXCVAR_DEFINE_BOOL(present_record_ahead, REX_PLATFORM_ANDROID != 0, "UI/Presenter",
+                    "With a frame rate limit, record the next frame while the last one waits "
+                    "for the screen, instead of waiting for the screen first");
 
 REXCVAR_DEFINE_BOOL(present_letterbox, true, "UI/Presenter",
                     "Enable letterboxing for non-native aspect ratios");
@@ -623,10 +631,21 @@ bool Presenter::RefreshGuestOutput(
   // from a global latest frame or from provenance attached before rendering.
   writable_properties.provenance.frame_pixel_probe = {};
   bool is_active = writable_properties.IsActive();
+#if REX_PLATFORM_ANDROID
+  // Where the producer's time goes in here, for the log line at the end.
+  const uint64_t timing_begin_ns = FramePacerNowNs();
+  uint64_t timing_refresher_ns = 0, timing_image_ns = 0, timing_screen_ns = 0;
+#endif
   if (is_active) {
     auto observed_refresher = [&](GuestOutputRefreshContext& context) {
       context.SetFramePixelProbe({});
+#if REX_PLATFORM_ANDROID
+      const uint64_t refresher_begin_ns = FramePacerNowNs();
+#endif
       const bool updated = refresher(context);
+#if REX_PLATFORM_ANDROID
+      timing_refresher_ns = FramePacerNowNs() - refresher_begin_ns;
+#endif
       if (const auto paired = context.PairedPresentation())
         writable_properties.provenance.paired_presentation = updated && *paired;
       writable_properties.provenance.frame_pixel_probe = PublishFramePixelProbe(
@@ -652,6 +671,9 @@ bool Presenter::RefreshGuestOutput(
       }
       return false;
     }
+#if REX_PLATFORM_ANDROID
+    timing_image_ns = FramePacerNowNs() - timing_begin_ns - timing_refresher_ns;
+#endif
     guest_output_active_last_refresh_ = true;
   } else {
     // Request presenting a blank image if there was a true image previously,
@@ -663,6 +685,21 @@ bool Presenter::RefreshGuestOutput(
   }
 
   const bool paired_presentation = is_active && writable_properties.provenance.paired_presentation;
+  const bool record_ahead = REXCVAR_GET(present_record_ahead);
+  const bool backpressure = is_active && provenance.producer_backpressure &&
+                            (provenance.frame_rate_limit || paired_presentation) &&
+                            std::this_thread::get_id() != ui_thread_id_;
+  if (record_ahead && backpressure) {
+    // This frame is recorded and submitted. Publish it once the screen has taken
+    // the previous one, so no frame is replaced before it was shown.
+#if REX_PLATFORM_ANDROID
+    const uint64_t wait_begin_ns = FramePacerNowNs();
+#endif
+    frame_publication_gate_.WaitForLatest();
+#if REX_PLATFORM_ANDROID
+    timing_screen_ns += FramePacerNowNs() - wait_begin_ns;
+#endif
+  }
   const uint64_t publication_serial = frame_publication_gate_.Publish(
       is_active ? provenance.frame_rate_limit : 0, paired_presentation);
   writable_properties.provenance.publication_serial = publication_serial;
@@ -869,8 +906,7 @@ bool Presenter::RefreshGuestOutput(
         paint_result_name(paint_result));
   }
   }
-  if (is_active && provenance.producer_backpressure && (provenance.frame_rate_limit || paired_presentation) &&
-      std::this_thread::get_id() != ui_thread_id_ &&
+  if (backpressure && !record_ahead &&
       paint_result != PaintResult::kGpuLostResponsible &&
       paint_result != PaintResult::kGpuLostExternally) {
     const uint64_t begin = FramePacerNowNs();
@@ -879,7 +915,37 @@ bool Presenter::RefreshGuestOutput(
       REXLOG_INFO("FramePacer point=handoff serial={} frame={} released={} wait-ns={}",
                   publication_serial, provenance.submitted_frame, accepted, FramePacerNowNs()-begin);
     }
+#if REX_PLATFORM_ANDROID
+    timing_screen_ns += FramePacerNowNs() - begin;
+#endif
   }
+#if REX_PLATFORM_ANDROID
+  if (is_active && std::this_thread::get_id() != ui_thread_id_) {
+    // Only the game's presenting thread gets here, so plain statics are enough.
+    static uint64_t window_start = 0, total = 0, record = 0, image = 0, screen = 0;
+    static uint32_t frames = 0;
+    const uint64_t now = FramePacerNowNs();
+    if (!window_start) window_start = timing_begin_ns;
+    total += now - timing_begin_ns;
+    record += timing_refresher_ns;
+    image += timing_image_ns;
+    screen += timing_screen_ns;
+    ++frames;
+    if (now - window_start >= 10 * FramePacer::kSecond) {
+      const double ms = 1.0 / 1000000.0 / double(frames);
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                          "refresh-output ms/frame: total %.1f, record %.1f, get image %.1f, "
+                          "wait for screen %.1f, other %.1f (%u frames, record-ahead %s)",
+                          double(total) * ms, double(record) * ms, double(image) * ms,
+                          double(screen) * ms,
+                          double(total - record - image - screen) * ms, frames,
+                          record_ahead ? "on" : "off");
+      window_start = now;
+      total = record = image = screen = 0;
+      frames = 0;
+    }
+  }
+#endif
   // Handle GPU loss when not in the middle of the function anymore, and
   // lifecycle management from the GPU loss callback is fine on the UI thread.
   if (host_gpu_loss_callback_) {

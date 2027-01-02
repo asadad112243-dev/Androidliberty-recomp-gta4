@@ -37,6 +37,7 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #include <rex/assert.h>
 #include <rex/chrono/chrono_steady_cast.h>
 #include <rex/logging.h>
+#include <rex/perf/time_report.h>
 #include <rex/thread/timer_queue.h>
 
 #include <sched.h>
@@ -163,6 +164,7 @@ void SyncMemory() {
 }
 
 void Sleep(std::chrono::microseconds duration) {
+  const rex::time_report::WaitSpan slept;
   timespec rqtp = DurationToTimeSpec(duration);
   timespec rmtp = {};
   auto p_rqtp = &rqtp;
@@ -256,6 +258,7 @@ class PosixConditionBase {
     if (predicate()) {
       executed = true;
     } else {
+      const rex::time_report::WaitSpan slept(timeout != std::chrono::milliseconds::zero());
       if (timeout == std::chrono::milliseconds::max()) {
         cond_.wait(lock, predicate);
         executed = true;  // Did not time out;
@@ -280,6 +283,8 @@ class PosixConditionBase {
       auto result = handles[0]->Wait(timeout);
       return std::make_pair(result, 0);
     }
+
+    const rex::time_report::WaitSpan slept(timeout != std::chrono::milliseconds::zero());
 
     // Every handle wakes this waiter on Signal, so the thread sleeps until a
     // handle changes instead of polling (polling burned whole cores on
@@ -713,12 +718,23 @@ class PosixCondition<Thread> : public PosixConditionBase {
 
   uint32_t system_id() const { return static_cast<uint32_t>(thread_); }
 #if REX_PLATFORM_ANDROID
-  uint32_t native_tid() const { return static_cast<uint32_t>(pthread_gettid_np(thread_)); }
+  uint32_t native_tid() const {
+    std::unique_lock<std::mutex> lock(state_mutex_);
+    // Not 0 for a finished thread: setpriority() takes 0 to mean the caller.
+    return state_ == State::kFinished ? UINT32_MAX
+                                      : static_cast<uint32_t>(pthread_gettid_np(thread_));
+  }
 #endif
 
   uint64_t affinity_mask() {
     WaitStarted();
     cpu_set_t cpu_set;
+    // A finished thread may already be joined, and Android aborts the process
+    // when such a handle is used. Holding state_mutex_ keeps it from finishing.
+    std::unique_lock<std::mutex> lock(state_mutex_);
+    if (state_ == State::kFinished) {
+      return 0;
+    }
 #if REX_PLATFORM_ANDROID
     if (sched_getaffinity(pthread_gettid_np(thread_), sizeof(cpu_set_t), &cpu_set) != 0) {
       assert_always();
@@ -746,6 +762,10 @@ class PosixCondition<Thread> : public PosixConditionBase {
         CPU_SET(i, &cpu_set);
       }
     }
+    std::unique_lock<std::mutex> lock(state_mutex_);
+    if (state_ == State::kFinished) {
+      return;
+    }
 #if REX_PLATFORM_ANDROID
     if (sched_setaffinity(pthread_gettid_np(thread_), sizeof(cpu_set_t), &cpu_set) != 0) {
       assert_always();
@@ -761,6 +781,10 @@ class PosixCondition<Thread> : public PosixConditionBase {
     WaitStarted();
     int policy;
     sched_param param{};
+    std::unique_lock<std::mutex> lock(state_mutex_);
+    if (state_ == State::kFinished) {
+      return -1;
+    }
     int ret = pthread_getschedparam(thread_, &policy, &param);
     if (ret != 0) {
       return -1;
@@ -771,6 +795,10 @@ class PosixCondition<Thread> : public PosixConditionBase {
 
   void set_priority(int new_priority) {
     WaitStarted();
+    std::unique_lock<std::mutex> lock(state_mutex_);
+    if (state_ == State::kFinished) {
+      return;
+    }
 #if REX_PLATFORM_ANDROID
     // Apps may not use SCHED_FIFO; only creation-flag requests land here.
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "thread-priority-flag tid=%d value=%d",
@@ -814,6 +842,10 @@ class PosixCondition<Thread> : public PosixConditionBase {
 
     sigval value{};
     value.sival_ptr = this;
+    std::unique_lock<std::mutex> lock(state_mutex_);
+    if (state_ == State::kFinished) {
+      return;
+    }
 #if REX_PLATFORM_ANDROID
     int result = sigqueue(pthread_gettid_np(thread_),
                           GetSystemSignal(SignalType::kThreadUserCallback), value);
@@ -877,6 +909,9 @@ class PosixCondition<Thread> : public PosixConditionBase {
     bool is_current_thread = pthread_self() == thread_;
     {
       std::unique_lock<std::mutex> lock(state_mutex_);
+      if (state_ == State::kFinished) {
+        return false;  // Keep it finished; its handle may already be joined.
+      }
       if (out_previous_suspend_count) {
         *out_previous_suspend_count = suspend_count_;
       }
@@ -889,6 +924,10 @@ class PosixCondition<Thread> : public PosixConditionBase {
       return true;
     }
 
+    std::unique_lock<std::mutex> lock(state_mutex_);
+    if (state_ == State::kFinished) {
+      return false;
+    }
     int result = pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend));
     return result == 0;
   }

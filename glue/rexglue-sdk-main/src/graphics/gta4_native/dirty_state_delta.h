@@ -296,6 +296,24 @@ inline void BuildRangeSet(const NativeDirtyWords& dirty_words, const DirtyCompon
   }
 }
 
+// Same ranges as BuildRangeSet without collecting, sorting and de-duplicating
+// the element numbers: one bit per element, then the runs of set bits. Only for
+// layouts of at most 64 elements.
+inline void BuildRangeSetByBits(const NativeDirtyWords& dirty_words,
+                                const DirtyComponentLayout& layout, DirtyRangeSet& result) {
+  uint64_t elements = 0;
+  ForEachDirtyElement(dirty_words, layout,
+                      [&](uint32_t element) { elements |= uint64_t{1} << element; });
+  result.ranges.clear();
+  while (elements) {
+    const uint32_t first = static_cast<uint32_t>(std::countr_zero(elements));
+    const uint32_t count = static_cast<uint32_t>(std::countr_one(elements >> first));
+    result.ranges.push_back({first, count});
+    if (first + count >= 64) break;
+    elements &= ~uint64_t{0} << (first + count);
+  }
+}
+
 inline void BuildElementMask(const NativeDirtyWords& dirty_words,
                              const DirtyComponentLayout& layout, DirtyElementMask& result) {
   result.element_count = layout.element_count;
@@ -326,7 +344,8 @@ inline void ClearDirtyStateDelta(DirtyStateDelta& delta) {
 
 inline void BuildDirtyStateDeltaUnchecked(const NativeDirtyWords& dirty_words,
                                           const DirtyStateLayout& layout,
-                                          DirtyStateDelta& delta, DirtyDeltaScratch& scratch);
+                                          DirtyStateDelta& delta, DirtyDeltaScratch& scratch,
+                                          bool ranges_by_bits = false);
 
 inline DirtyLayoutValidationResult BuildDirtyStateDelta(const NativeDirtyWords& dirty_words,
                                                         const DirtyStateLayout& layout,
@@ -342,19 +361,23 @@ inline DirtyLayoutValidationResult BuildDirtyStateDelta(const NativeDirtyWords& 
 }
 
 // For a layout the caller has already validated once (a fixed constexpr
-// layout): rebuilds the delta in place, reusing every vector's capacity.
+// layout): rebuilds the delta in place, reusing every vector's capacity. ranges_by_bits
+// gives the same result for less work.
 inline void BuildDirtyStateDeltaUnchecked(const NativeDirtyWords& dirty_words,
                                           const DirtyStateLayout& layout,
-                                          DirtyStateDelta& delta, DirtyDeltaScratch& scratch) {
-
-  dirty_state_delta_internal::BuildRangeSet(dirty_words, layout.vertex_constants,
-                                            delta.vertex_constant_ranges, scratch);
-  dirty_state_delta_internal::BuildRangeSet(dirty_words, layout.pixel_constants,
-                                            delta.pixel_constant_ranges, scratch);
-  dirty_state_delta_internal::BuildRangeSet(dirty_words, layout.texture_fetch_stages,
-                                            delta.texture_fetch_stage_ranges, scratch);
-  dirty_state_delta_internal::BuildRangeSet(dirty_words, layout.sampler_stages,
-                                            delta.sampler_stage_ranges, scratch);
+                                          DirtyStateDelta& delta, DirtyDeltaScratch& scratch,
+                                          bool ranges_by_bits) {
+  const auto ranges = [&](const DirtyComponentLayout& component, DirtyRangeSet& result) {
+    if (ranges_by_bits && component.element_count <= 64) {
+      dirty_state_delta_internal::BuildRangeSetByBits(dirty_words, component, result);
+    } else {
+      dirty_state_delta_internal::BuildRangeSet(dirty_words, component, result, scratch);
+    }
+  };
+  ranges(layout.vertex_constants, delta.vertex_constant_ranges);
+  ranges(layout.pixel_constants, delta.pixel_constant_ranges);
+  ranges(layout.texture_fetch_stages, delta.texture_fetch_stage_ranges);
+  ranges(layout.sampler_stages, delta.sampler_stage_ranges);
   dirty_state_delta_internal::BuildElementMask(dirty_words, layout.boolean_constants,
                                                delta.boolean_constant_mask);
   dirty_state_delta_internal::BuildElementMask(dirty_words, layout.integer_constants,

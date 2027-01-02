@@ -144,8 +144,9 @@ REXCVAR_DEFINE_DOUBLE(gta4_native_auto_hdr_shoulder_power, 2.5,
 
 REXCVAR_DEFINE_UINT32(gta4_shadow_map_base_size, REX_PLATFORM_ANDROID ? 256 : 512,
                       "GTA IV/Graphics/Shadows",
-                      "Base shadow-map size (512 creates a 4096x4096 point-shadow cache)")
-    .range(256, 1024)
+                      "Base shadow-map size (512 creates a 4096x4096 point-shadow cache; "
+                      "128 is below the console's, faster and blockier)")
+    .range(128, 1024)
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_DOUBLE(gta4_shadow_distance_guard_factor, 1.0, "GTA IV/Graphics/Shadows",
                       "Multiplier on the shadow distance owned by the 30 FPS guard")

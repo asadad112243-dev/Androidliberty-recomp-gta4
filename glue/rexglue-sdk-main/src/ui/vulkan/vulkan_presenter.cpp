@@ -33,10 +33,14 @@
 #include <rex/diagnostics/policy.h>
 #include <rex/diagnostics/gpu_flight_recorder.h>
 #include <rex/logging.h>
+#include <rex/perf/time_report.h>
 #include <rex/math.h>
 #include <rex/platform.h>
 #if REX_PLATFORM_MAC || REX_PLATFORM_GNU_LINUX || REX_PLATFORM_ANDROID
 #include <time.h>
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #endif
 #include <rex/ui/window.h>
 #include <rex/ui/vulkan/presenter.h>
@@ -2010,9 +2014,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   gpu_flight::Record("present.acquire-begin", uint64_t(uintptr_t(paint_context_.swapchain)),
                      current_paint_submission_index, tv_trace_provenance.submitted_frame,
                      uint64_t(uintptr_t(acquire_semaphore)), diagnostic_swapchain_epoch_);
-  VkResult acquire_result = dfn.vkAcquireNextImageKHR(
-      device, paint_context_.swapchain, acquire_timeout_nanoseconds, acquire_semaphore,
-      VK_NULL_HANDLE, &swapchain_image_index);
+  VkResult acquire_result;
+  {
+    const rex::time_report::WaitSpan slept;
+    acquire_result = dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain,
+                                               acquire_timeout_nanoseconds, acquire_semaphore,
+                                               VK_NULL_HANDLE, &swapchain_image_index);
+  }
   gpu_flight::Record("present.acquire-end", uint64_t(uintptr_t(paint_context_.swapchain)),
                      current_paint_submission_index, tv_trace_provenance.submitted_frame,
                      swapchain_image_index, diagnostic_swapchain_epoch_, int32_t(acquire_result));
@@ -2949,6 +2957,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   {
     const VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
+    const rex::time_report::WaitSpan slept;
     present_result = dfn.vkQueuePresentKHR(queue_acquisition.queue(), &present_info);
   }
   if (rex::diagnostics::IsEnabled(rex::diagnostics::Category::kPresenter)) {
@@ -3032,6 +3041,32 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   }
   paint_present_ticks = rex::chrono::Clock::QueryHostTickCount() - paint_present_begin;
   const uint64_t paint_timing_end=rex::chrono::Clock::QueryHostTickCount();
+#if REX_PLATFORM_ANDROID
+  {
+    // Where showing a frame spends its time, written every ten seconds.
+    static uint64_t window_start = 0, total = 0, acquire = 0, submit = 0, present = 0;
+    static uint32_t paints = 0;
+    const uint64_t now = rex::chrono::Clock::QueryHostTickCount();
+    const uint64_t frequency = rex::chrono::Clock::QueryHostTickFrequency();
+    if (!window_start) window_start = paint_timing_begin;
+    total += now - paint_timing_begin;
+    acquire += paint_acquire_ticks;
+    submit += paint_submit_ticks;
+    present += paint_present_ticks;
+    ++paints;
+    if (frequency && now - window_start >= 10 * frequency) {
+      const double ms = 1000.0 / double(frequency) / double(paints);
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                          "show-frame ms: total %.1f, get picture slot %.1f, send %.1f, "
+                          "show %.1f (%u frames)",
+                          double(total) * ms, double(acquire) * ms, double(submit) * ms,
+                          double(present) * ms, paints);
+      window_start = now;
+      total = acquire = submit = present = 0;
+      paints = 0;
+    }
+  }
+#endif
   PublishPaintTiming(paint_acquire_ticks, paint_submit_ticks, paint_present_ticks,
                      paint_timing_end-paint_timing_begin, paint_timing_begin, paint_timing_end,
                      current_paint_submission_index,

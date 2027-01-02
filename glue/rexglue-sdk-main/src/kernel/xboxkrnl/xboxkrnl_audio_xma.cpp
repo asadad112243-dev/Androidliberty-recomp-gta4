@@ -14,6 +14,7 @@
 
 #include <cstring>
 
+#include <rex/audio/wait_trace.h>
 #include <rex/assert.h>
 #include <rex/audio/audio_system.h>
 #include <rex/audio/xma/decoder.h>
@@ -330,6 +331,7 @@ u32 XMAEnableContext_entry(mapped_void context_ptr) {
 u32 XMADisableContext_entry(mapped_void context_ptr, u32 wait) {
   X_HRESULT result = X_E_SUCCESS;
   StoreXmaContextIndexedRegister(REX_KERNEL_STATE(), 0x1A40, context_ptr.guest_address());
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kXma);
   if (!static_cast<audio::AudioSystem*>(REX_KERNEL_STATE()->emulator()->audio_system())
            ->xma_decoder()
            ->BlockOnContext(context_ptr.guest_address(), !wait)) {
@@ -339,6 +341,7 @@ u32 XMADisableContext_entry(mapped_void context_ptr, u32 wait) {
 }
 
 u32 XMABlockWhileInUse_entry(mapped_void context_ptr) {
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kXma);
   do {
     XMA_CONTEXT_DATA context(context_ptr);
     if (!context.input_buffer_0_valid && !context.input_buffer_1_valid) {

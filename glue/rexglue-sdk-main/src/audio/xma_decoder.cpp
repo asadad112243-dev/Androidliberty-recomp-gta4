@@ -16,9 +16,12 @@
 #include <unistd.h>
 #endif
 #include <bit>
+#include <chrono>
 
 #include <rex/audio/xma/context.h>
 #include <rex/audio/handoff_trace.h>
+#include <rex/audio/sound_log.h>
+#include <rex/audio/wait_trace.h>
 #include <rex/audio/xma/decoder.h>
 #include <rex/cvar.h>
 #include <rex/dbg.h>
@@ -26,6 +29,7 @@
 #include <rex/logging.h>
 #include <rex/perf/counter.h>
 #include <rex/math.h>
+#include <rex/platform.h>
 #include <rex/memory/ring_buffer.h>
 #include <rex/string/buffer.h>
 #include <rex/system/function_dispatcher.h>
@@ -37,6 +41,11 @@ extern "C" {
 }  // extern "C"
 
 REXCVAR_DEFINE_BOOL(ffmpeg_verbose, false, "Audio", "Verbose FFmpeg output (debug and above)");
+
+REXCVAR_DEFINE_BOOL(xma_decode_inline, REX_PLATFORM_ANDROID ? true : false, "Audio",
+                    "Decode XMA on the thread that asks for it, not on the decoder thread. The "
+                    "caller waits for the result either way, so this saves two thread wake-ups "
+                    "per request");
 
 // As with normal Microsoft, there are like twelve different ways to access
 // the audio APIs. Early games use XMA*() methods almost exclusively to touch
@@ -157,6 +166,7 @@ void XmaDecoder::WorkerThreadMain() {
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "audio-priority %s tid=%d result=%d errno=%d",
                         "xma_decoder.cpp", int(gettid()), result, result ? errno : 0);
   }
+  sound_log::Attach(sound_log::Role::kDecoder);
 #endif
   while (worker_running_) {
     // Process only contexts made ready by a kick instead of scanning all 320
@@ -313,6 +323,8 @@ uint32_t XmaDecoder::ReadRegister(uint32_t addr) {
 
 void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
   SCOPE_profile_cpu_f("apu");
+  // Kicks, locks and clears can all wait for a decode.
+  rex::audio::wait_trace::Scope wait_scope(rex::audio::wait_trace::Kind::kXma);
 
   uint32_t r = (addr & 0xFFFF) / 4;
   value = rex::byte_swap(value);
@@ -322,6 +334,7 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
 
   if (r >= XmaRegister::Context0Kick && r <= XmaRegister::Context9Kick) {
     handoff::Span handoff_kick("xma-kick", r, value);
+    const auto kick_start = std::chrono::steady_clock::now();
     // Context kick command.
     // This will kick off the given hardware contexts.
     // Basically, this kicks the SPU and says "hey, decode that audio!"
@@ -343,15 +356,39 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
         diagnostics::gta4_transition::EventType::kXmaKick, 0, 0, 0,
         diagnostics::gta4_transition::kFlagBefore, ready_word, kicked_value,
         base_context_id);
-    ready_context_words_[ready_word].fetch_or(kicked_value, std::memory_order_release);
-    // Signal the decoder thread to start processing.
-    work_event_->Set();
-    // Block until the worker finishes, so the game sees updated context data.
-    for (int i = 0; kicked_value && i < 32; ++i, kicked_value >>= 1) {
-      if (kicked_value & 1) {
-        uint32_t context_id = base_context_id + i;
-        contexts_[context_id].WaitForWorkDone();
+    // A paused decoder holds its callers until Resume, so leave that to it.
+    if (REXCVAR_GET(xma_decode_inline) && !paused_) {
+      for (uint32_t pending = kicked_value; pending; pending &= pending - 1) {
+        XmaContext& context = contexts_[base_context_id + std::countr_zero(pending)];
+        if (context.Work()) {
+          PROFILE_XMA_FRAME_DECODED();
+        } else {
+          context.Block(false);  // another thread may still be decoding it
+        }
       }
+    } else {
+      ready_context_words_[ready_word].fetch_or(kicked_value, std::memory_order_release);
+      // Signal the decoder thread to start processing.
+      work_event_->Set();
+      // Block until the worker finishes, so the game sees updated context data.
+      for (int i = 0; kicked_value && i < 32; ++i, kicked_value >>= 1) {
+        if (kicked_value & 1) {
+          uint32_t context_id = base_context_id + i;
+          contexts_[context_id].WaitForWorkDone();
+        }
+      }
+    }
+    g_xma_kick_stats.kicks.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t kick_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now() - kick_start)
+                                 .count();
+    g_xma_kick_stats.ns.fetch_add(kick_ns, std::memory_order_relaxed);
+#if defined(__ANDROID__)
+    sound_log::Decode(kick_ns);
+#endif
+    uint64_t longest = g_xma_kick_stats.longest_ns.load(std::memory_order_relaxed);
+    while (kick_ns > longest && !g_xma_kick_stats.longest_ns.compare_exchange_weak(
+                                    longest, kick_ns, std::memory_order_relaxed)) {
     }
     diagnostics::gta4_transition::Record(
         diagnostics::gta4_transition::EventSource::kXma,

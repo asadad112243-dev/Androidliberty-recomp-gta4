@@ -45,6 +45,7 @@ X_STATUS XMutant::ReleaseMutant(uint32_t priority_increment, bool abandon, bool 
 
   // TODO(benvanik): abandoning.
   assert_false(abandon);
+  NoteSignal();
   if (mutant_->Release()) {
     return X_STATUS_SUCCESS;
   } else {

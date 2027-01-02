@@ -11,6 +11,7 @@
 
 #include <vector>
 
+#include <rex/audio/wait_trace.h>
 #include <rex/chrono/clock.h>
 #include <rex/stream.h>
 #include <rex/system/kernel_state.h>
@@ -200,6 +201,12 @@ uint32_t XObject::TimeoutTicksToMs(int64_t timeout_ticks) {
   }
 }
 
+void XObject::NoteSignal() {
+  if (!rex::audio::wait_trace::g_enabled.load(std::memory_order_relaxed)) return;
+  XThread* thread = XThread::IsInThread() ? XThread::GetCurrentThread() : nullptr;
+  signal_mark_.Set(thread ? thread->creation_params()->start_address : 0);
+}
+
 X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode, uint32_t alertable,
                        uint64_t* opt_timeout) {
   auto wait_handle = GetWaitHandle();
@@ -213,10 +220,12 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode, uint32_t a
                                 : std::chrono::milliseconds::max();
 
   XThread::CheckTitleTermination();
+  rex::audio::wait_trace::Scope wait_scope(rex::audio::wait_trace::Kind::kObject);
   auto result = rex::thread::Wait(wait_handle, alertable ? true : false, timeout_ms);
   XThread::CheckTitleTermination();
   switch (result) {
     case rex::thread::WaitResult::kSuccess:
+      rex::audio::wait_trace::Woken(signal_mark_);
       WaitCallback();
       return X_STATUS_SUCCESS;
     case rex::thread::WaitResult::kUserCallback:
@@ -239,11 +248,14 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object, ui
                                       TimeoutTicksToMs(*opt_timeout)))
                                 : std::chrono::milliseconds::max();
 
+  rex::audio::wait_trace::Scope wait_scope(rex::audio::wait_trace::Kind::kSignalAndWait);
+  signal_object->NoteSignal();
   auto result =
       rex::thread::SignalAndWait(signal_object->GetWaitHandle(), wait_object->GetWaitHandle(),
                                  alertable ? true : false, timeout_ms);
   switch (result) {
     case rex::thread::WaitResult::kSuccess:
+      rex::audio::wait_trace::Woken(wait_object->signal_mark_);
       wait_object->WaitCallback();
       return X_STATUS_SUCCESS;
     case rex::thread::WaitResult::kUserCallback:
@@ -273,12 +285,14 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects, uint32_t wait_
                                 : std::chrono::milliseconds::max();
 
   XThread::CheckTitleTermination();
+  rex::audio::wait_trace::Scope wait_scope(rex::audio::wait_trace::Kind::kObjects);
   if (wait_type) {
     auto result =
         rex::thread::WaitAny(std::move(wait_handles), alertable ? true : false, timeout_ms);
     XThread::CheckTitleTermination();
     switch (result.first) {
       case rex::thread::WaitResult::kSuccess:
+        rex::audio::wait_trace::Woken(objects[result.second]->signal_mark_);
         objects[result.second]->WaitCallback();
 
         return X_STATUS(result.second);
@@ -301,6 +315,7 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects, uint32_t wait_
     switch (result) {
       case rex::thread::WaitResult::kSuccess:
         for (uint32_t i = 0; i < count; i++) {
+          rex::audio::wait_trace::Woken(objects[i]->signal_mark_);
           objects[i]->WaitCallback();
         }
 
@@ -380,7 +395,10 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
   // We identify this by setting wait_list_flink to a magic value. When set,
   // wait_list_blink will hold a handle to our object.
 
-  auto global_lock = rex::thread::global_critical_region::AcquireDirect();
+  auto global_lock = [] {
+    rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kKernelLock);
+    return rex::thread::global_critical_region::AcquireDirect();
+  }();
 
   auto header = reinterpret_cast<X_DISPATCH_HEADER*>(native_ptr);
 

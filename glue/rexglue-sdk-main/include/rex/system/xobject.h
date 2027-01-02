@@ -19,6 +19,7 @@
 
 #include <fmt/format.h>
 
+#include <rex/audio/wait_trace.h>
 #include <rex/system/xmemory.h>
 #include <rex/system/xtypes.h>
 #include <rex/thread.h>
@@ -207,6 +208,9 @@ class XObject {
   bool SaveObject(stream::ByteStream* stream);
   bool RestoreObject(stream::ByteStream* stream);
 
+  // For the mixer's wait log: who signaled this object last.
+  void NoteSignal();
+
   // Called on successful wait.
   virtual void WaitCallback() {}
   virtual rex::thread::WaitHandle* GetWaitHandle() { return nullptr; }
@@ -235,6 +239,7 @@ class XObject {
 
  private:
   std::atomic<int32_t> pointer_ref_count_;
+  rex::audio::wait_trace::SignalMark signal_mark_;
 
   Type type_;
   std::vector<X_HANDLE> handles_;

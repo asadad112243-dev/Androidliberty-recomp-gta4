@@ -47,6 +47,9 @@
 #include <rex/ui/window.h>
 
 #include "gta4_init.h"
+#if REX_PLATFORM_ANDROID
+#include "android/android_thread_pinning.h"
+#endif
 #include "gta4_gpu_pass_context.h"
 #include "gta4_aspect_hooks.h"
 #include "gta4_aspect_resolution.h"
@@ -87,6 +90,10 @@ REXCVAR_DEFINE_BOOL(
     gta4_native_light_clear_x890_filler_flag, false, "GTA IV/Diagnostics",
     "Diagnostic-only removal of the authored filler-light flag from apartment bulb x890")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+
+// Render size for the Android on-screen display: width << 48 | height << 32 |
+// output width << 16 | output height.
+std::atomic<uint64_t> g_liberty_render_extent{0};
 
 namespace {
 
@@ -225,6 +232,9 @@ constexpr uint32_t kViewportProjectionOffset = 0x1C0;
 constexpr uint32_t kSkySunDirectionOffset = 0x90;
 constexpr uint32_t kSkySunColorOffset = 0x1C0;
 constexpr uint32_t kOriginalShadowMapBaseSize = 256;
+// Gives a 640x640 sun shadow atlas. Not lower: the renderer recognizes the
+// shadow passes by a square depth target of 512 and up.
+constexpr uint32_t kMinimumShadowMapBaseSize = 128;
 constexpr uint32_t kOriginalDrawableReferenceLimit = 13000;
 constexpr uint32_t kPointShadowCacheBaseMultiplier = 8;
 constexpr uint32_t kShadowQualityTable = 0x82C595C0;
@@ -2907,6 +2917,14 @@ NativeResolutionOverride GetNativeResolutionOverride(uint32_t requested_width,
           fsr1_requested, REXCVAR_GET(gta4_fsr1_quality), ssaa_active, hdr_requested, perceptual_before_hdr);
   result.width = upscaling.width; result.height = upscaling.height;
   result.fsr1_active = fsr1_requested&&upscaling.active();
+  // Debug logs show what is really being drawn (once per change).
+  const uint64_t extent = uint64_t(result.width) << 48 | uint64_t(result.height) << 32 |
+                          uint64_t(result.display_width) << 16 | result.display_height;
+  if (g_liberty_render_extent.exchange(extent, std::memory_order_relaxed) != extent) {
+    REXLOG_WARN("render-size: game {}x{}, output {}x{}, height cap {}", result.width,
+                result.height, result.display_width, result.display_height,
+                REXCVAR_GET(gta4_output_height_cap));
+  }
   const auto selected_upscaler = REXCVAR_GET(gta4_native_upscaler);
   if (selected_upscaler == "fsr3" || selected_upscaler == "dlss") {
     TemporalUpscalerResult temporal;
@@ -4919,7 +4937,7 @@ extern "C" void sub_82270A08(PPCContext& ctx, uint8_t* base) {
     const uint32_t maximum_base_size =
         capabilities.max_image_dimension_2d / kPointShadowCacheBaseMultiplier;
     effective_base_size = std::min(effective_base_size, maximum_base_size);
-    effective_base_size = std::max(effective_base_size, kOriginalShadowMapBaseSize);
+    effective_base_size = std::max(effective_base_size, kMinimumShadowMapBaseSize);
   } else {
     effective_base_size = kOriginalShadowMapBaseSize;
     REXLOG_WARN(
@@ -5344,14 +5362,14 @@ std::string ShadowTargetFetch(uint8_t* base, uint32_t texture) {
 
 bool ShadowTraceActive(uint8_t* base) {
   const uint32_t frames = REXCVAR_GET(gta4_trace_shadow_targets);
+  if (!frames) {
+    g_shadow_trace_value = 0;
+    return false;
+  }
   static std::atomic<uint32_t> heartbeat{0};
   if ((heartbeat.fetch_add(1, std::memory_order_relaxed) & 0x3FFF) == 0) {
     SHADOW_TRACE("shadow-trace: heartbeat value={} frame={}", frames,
                  GetNativeLightSubmittedFrame(base));
-  }
-  if (!frames) {
-    g_shadow_trace_value = 0;
-    return false;
   }
   const uint32_t frame = GetNativeLightSubmittedFrame(base);
   if (g_shadow_trace_value != frames) {
@@ -7566,6 +7584,9 @@ extern "C" void sub_82A467D8(PPCContext& ctx, uint8_t* base) {
   StoreU32(base, device + kSubmittedFrameOffset, submitted_frame);
   StoreU8(base, device + 10941, LoadU8(base, device + 10941) & uint8_t(0xEF));
   StoreAllDirty(base, device);
+#if REX_PLATFORM_ANDROID
+  gta4::NoteFrameThread();
+#endif
 
   PresentCommand command{};
   command.device = device;

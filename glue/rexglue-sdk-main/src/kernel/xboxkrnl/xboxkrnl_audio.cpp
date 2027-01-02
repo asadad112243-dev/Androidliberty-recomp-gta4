@@ -12,10 +12,19 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+
+#include <rex/audio/wait_trace.h>
 #include <rex/audio/audio_system.h>
 #include <rex/diagnostics/gta4_transition.h>
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/logging.h>
+#include <rex/platform.h>
 #include <rex/hook.h>
 #include <rex/types.h>
 #include <rex/runtime.h>
@@ -33,7 +42,14 @@ u32 XAudioGetSpeakerConfig_entry(mapped_u32 config_ptr) {
 u32 XAudioGetVoiceCategoryVolumeChangeMask_entry(mapped_void driver_ptr, mapped_u32 out_ptr) {
   assert_true((driver_ptr.guest_address() & 0xFFFF0000) == 0x41550000);
 
-  rex::thread::Sleep(std::chrono::microseconds(1));
+#if !REX_PLATFORM_ANDROID
+  {
+    rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSleep);
+    rex::thread::Sleep(std::chrono::microseconds(1));
+  }
+#endif
+  // Not on Android: GTA IV's helper sound thread calls this every round, and on a
+  // busy phone the 1 us sleep lasted 0.24 ms on average, sometimes 5 ms.
 
   // Checking these bits to see if any voice volume changed.
   // I think.
@@ -89,8 +105,31 @@ u32 XAudioUnregisterRenderDriverClient_entry(mapped_void driver_ptr) {
   return X_ERROR_SUCCESS;
 }
 
+#if defined(__ANDROID__)
+// The thread that hands over finished sound frames is part of the game's mixer.
+// Guest priorities are ignored by default, so it waits its turn behind the
+// render work and the output runs out of frames. Give it Android's audio
+// priority (-16), once per thread.
+static void RaiseSoundThreadPriority() {
+  static thread_local bool done = false;
+  if (done) return;
+  done = true;
+  char name[16] = {};
+  prctl(PR_GET_NAME, name);
+  const pid_t tid = gettid();
+  const int before = getpriority(PRIO_PROCESS, tid);
+  const int result = before <= -16 ? 0 : setpriority(PRIO_PROCESS, tid, -16);
+  __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                      "audio-priority sound-submit %s tid=%d nice-before=%d result=%d", name,
+                      int(tid), before, result);
+}
+#endif
+
 u32 XAudioSubmitRenderDriverFrame_entry(mapped_void driver_ptr, mapped_void samples_ptr) {
   assert_true((driver_ptr.guest_address() & 0xFFFF0000) == 0x41550000);
+#if defined(__ANDROID__)
+  RaiseSoundThreadPriority();
+#endif
 
   static uint32_t submit_krnl_count = 0;
   if (submit_krnl_count < 10) {
@@ -106,6 +145,7 @@ u32 XAudioSubmitRenderDriverFrame_entry(mapped_void driver_ptr, mapped_void samp
       diagnostics::gta4_transition::EventType::kAudioSubmit, 0, 0, 0,
       diagnostics::gta4_transition::kFlagBefore,
       driver_ptr.guest_address(), samples_ptr.guest_address());
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSubmit);
   audio_system->SubmitFrame(driver_ptr.guest_address() & 0x0000FFFF, samples_ptr.guest_address());
 
   return X_ERROR_SUCCESS;

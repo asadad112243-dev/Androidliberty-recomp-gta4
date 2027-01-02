@@ -19,6 +19,7 @@
 #include <rex/audio/conversion.h>
 #include <rex/audio/flags.h>
 #include <rex/audio/sdl/sdl_audio_driver.h>
+#include <rex/audio/sound_log.h>
 #include <rex/cvar.h>
 #include <rex/dbg.h>
 #include <rex/logging.h>
@@ -70,6 +71,15 @@ bool SDLAudioDriver::Initialize() {
   // Set audio category for proper OS audio handling
   SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
   SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, REXCVAR_GET(audio_low_latency) ? "1" : "0");
+#if defined(__ANDROID__)
+  // SDL's AAudio output keeps only about two of its own buffers ready. Android
+  // can ask for 4091 frames at once (seen 2026-12-30, a high-latency output);
+  // with the default 960 frames SDL delivered about 2900 of them and the rest
+  // was a gap, several times a second. Two buffers of 2048 cover the request.
+  if (!REXCVAR_GET(audio_low_latency)) {
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "2048");
+  }
+#endif
 
   // Set app name for audio device identification
   SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING, "rexglue");
@@ -144,16 +154,17 @@ bool SDLAudioDriver::Initialize() {
     return true;
   }
 
-  if (!SDL_GetAudioDeviceFormat(sdl_device, &obtained_spec, NULL)) {
+  int device_frames = 0;
+  if (!SDL_GetAudioDeviceFormat(sdl_device, &obtained_spec, &device_frames)) {
     REXAPU_WARN("SDL_GetAudioDeviceFormat() failed: {}", SDL_GetError());
     obtained_spec = desired_spec;
   }
 
   REXAPU_INFO(
       "Opened playback stream with {} input channels; device is {} Hz, {} channels, "
-      "format {}",
+      "format {}, takes {} sample frames at a time",
       desired_spec.channels, obtained_spec.freq, obtained_spec.channels,
-      uint32_t(obtained_spec.format));
+      uint32_t(obtained_spec.format), device_frames);
 
   if (!SDL_ResumeAudioStreamDevice(sdl_stream_)) {
     REXAPU_ERROR("SDL_ResumeAudioStreamDevice() failed: {}; using paced silent fallback",
@@ -230,6 +241,7 @@ void SDLAudioDriver::Flush() {
     return;
   }
   FlushQueuedFrames();
+  last_callback_ = {};
   if (!SDL_ClearAudioStream(sdl_stream_)) {
     REXAPU_WARN("SDL_ClearAudioStream() failed: {}", SDL_GetError());
   }
@@ -285,25 +297,34 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
     REXAPU_ERROR("SDLAudioDriver::SDLCallback failed to allocate {} samples", sample_count);
     return;
   }
-  // Gaps (no guest frame ready, silence played) counted and logged every
-  // 10 s with the queue depth, so stutter reports can tell a starved guest
-  // producer from an output-side problem.
-  static uint32_t silent_fills = 0;
-  static uint32_t filled = 0;
-  static auto next_report = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  // Gaps (no guest frame ready, silence played), the queue depth and the time
+  // between callbacks, so stutter reports can tell a starved guest producer from
+  // an output-side problem. The audio worker logs them.
+  AudioOutputStats& stats = g_audio_output_stats;
+  const auto now = std::chrono::steady_clock::now();
+  if (driver->last_callback_ != std::chrono::steady_clock::time_point{}) {
+    const uint64_t gap = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             now - driver->last_callback_)
+                             .count();
+    // Only this thread raises the value; the reader only resets it.
+    if (gap > stats.longest_gap_ns.load(std::memory_order_relaxed)) {
+      stats.longest_gap_ns.store(gap, std::memory_order_relaxed);
+    }
+  }
+  driver->last_callback_ = now;
   while (additional_amount > 0) {
     static uint32_t sdl_callback_count = 0;
     std::unique_lock<std::mutex> guard(driver->frames_mutex_);
-    if (const auto now = std::chrono::steady_clock::now(); now >= next_report) {
-      if (silent_fills) {
-        REXAPU_WARN("audio: {} of {} blocks were silence (no guest frame ready), {} queued",
-                    silent_fills, silent_fills + filled, driver->frames_queued_.size());
-      }
-      silent_fills = filled = 0;
-      next_report = now + std::chrono::seconds(10);
+    const auto queued = static_cast<uint32_t>(driver->frames_queued_.size());
+    stats.queued.store(queued, std::memory_order_relaxed);
+#if defined(__ANDROID__)
+    sound_log::Output(queued, queued == 0);
+#endif
+    if (queued < stats.lowest_queued.load(std::memory_order_relaxed)) {
+      stats.lowest_queued.store(queued, std::memory_order_relaxed);
     }
     if (driver->frames_queued_.empty()) {
-      ++silent_fills;
+      stats.silent.fetch_add(1, std::memory_order_relaxed);
       if (sdl_callback_count < 10) {
         REXAPU_DEBUG("SDLCallback: no frames queued (silence)");
         sdl_callback_count++;
@@ -315,7 +336,7 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
       }
       additional_amount -= len;
     } else {
-      ++filled;
+      stats.filled.fetch_add(1, std::memory_order_relaxed);
       auto buffer = driver->frames_queued_.front();
       driver->frames_queued_.pop();
       if (REXCVAR_GET(audio_mute)) {

@@ -309,3 +309,12 @@ TEST_CASE("Metal software wakeups never consume future or canceled deadlines", "
   pending.Reset(); REQUIRE(pending.Request(UINT64_MAX - 2, UINT64_MAX));
   CHECK(pending.due() == UINT64_MAX); CHECK(pending.Consume(UINT64_MAX));
 }
+TEST_CASE("Recording one frame ahead waits only for the newest publication", "[frame-pacer]") {
+  FramePublicationGate g;g.SetAvailable(true);
+  REQUIRE(g.WaitForLatest());  // Nothing published yet.
+  auto first=g.Publish(30);
+  auto wait=std::async(std::launch::async,[&]{return g.WaitForLatest();});
+  REQUIRE(wait.wait_for(5ms)==std::future_status::timeout);
+  g.Accept(first);
+  REQUIRE(wait.wait_for(100ms)==std::future_status::ready);REQUIRE(wait.get());
+}

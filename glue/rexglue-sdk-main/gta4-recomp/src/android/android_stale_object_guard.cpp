@@ -10,15 +10,19 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
 #include <rex/cvar.h>
+#include <rex/exception_handler.h>
 #include <rex/runtime.h>
+#include <rex/system/thread_state.h>
 
 #include "gta4_init.h"
 
 REXCVAR_DEFINE_BOOL(gta4_stale_object_guard, true, "GTA IV/Stability",
                     "Treat an object whose pointers lead to unmapped memory as absent in "
-                    "sub_8296E480, sub_8296E310, sub_8297CE78 and sub_82477E30 instead of crashing");
+                    "sub_8296E480, sub_8296E310, sub_8297CE78, sub_82477E30, sub_8296C0C8, "
+                    "sub_82977FC8, sub_8296E638 and sub_8296B0E8 instead of crashing");
 
 namespace {
 
@@ -62,6 +66,123 @@ bool Readable(uint32_t address, uint32_t bytes) {
   const uint32_t end = uint32_t(uint64_t(address) + bytes - 1);
   if (!PageReadable(memory, address)) return false;
   return (end >> 12) == (address >> 12) || PageReadable(memory, end);
+}
+
+// An animation slot as sub_8296BDC0 and sub_8296C0C8 follow it: its own vtable
+// (entry +40), an id (+8, 0xFFFF for none) and, with an id, [+4] -> [+12] ->
+// object whose vtable entry +100 is called. 0 is an empty slot.
+bool AnimationSlotUsable(uint8_t* base, uint32_t slot) {
+  if (!slot) return true;
+  if (!Readable(slot, 12)) return false;
+  if (!Readable(REX_LOAD_U32(slot) + 40, 4)) return false;
+  if (REX_LOAD_U16(slot + 8) == 0xFFFF) return true;
+  const uint32_t block = REX_LOAD_U32(slot + 4);
+  if (!Readable(block + 12, 4)) return false;
+  const uint32_t object = REX_LOAD_U32(block + 12);
+  if (!Readable(object, 4)) return false;
+  return Readable(REX_LOAD_U32(object) + 100, 4);
+}
+
+// What sub_8296C0C8 reads: with owner +164 set it leaves at once, otherwise it
+// uses the two slots at [owner +160] +52 and +56.
+bool AnimationBlendUsable(uint8_t* base, uint32_t owner) {
+  if (!Readable(owner + 160, 12)) return false;
+  if (REX_LOAD_U8(owner + 164)) return true;
+  const uint32_t model = REX_LOAD_U32(owner + 160);
+  if (!Readable(model + 52, 64)) return false;
+  return AnimationSlotUsable(base, REX_LOAD_U32(model + 52)) &&
+         AnimationSlotUsable(base, REX_LOAD_U32(model + 56));
+}
+
+// What sub_82977FC8(out, key, sets) reads before it searches: the list at
+// [sets +72] and, unless out is null, the list at [sets +80] and the id key +8.
+bool AnimationLookupUsable(uint8_t* base, uint32_t out, uint32_t key, uint32_t sets) {
+  if (!Readable(sets + 72, 12) || !Readable(REX_LOAD_U32(sets + 72), 6)) return false;
+  if (!out) return true;
+  return Readable(REX_LOAD_U32(sets + 80), 6) && Readable(key + 8, 2);
+}
+
+// An object's item list: [owner +1184] items of 176 bytes from owner +128, six
+// at most (sub_8296E288 stops adding there). sub_8296E638 and sub_82477E30 loop
+// over that count.
+bool ItemCountUsable(uint8_t* base, uint32_t owner) {
+  return Readable(owner + 1184, 4) && static_cast<int32_t>(REX_LOAD_U32(owner + 1184)) <= 6;
+}
+
+void CountSkip(const char* function) {
+  const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (count <= 8 || !(count % 1024)) {
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "stale-object-guard: #%llu %s",
+                        static_cast<unsigned long long>(count), function);
+  }
+}
+
+// Logs the bad address and guest registers of a fault that no other handler
+// claimed. It handles nothing: the crash goes on as before.
+bool ReportCrashContext(rex::arch::Exception* ex, void*) {
+  static std::atomic<int> reports{0};
+  if (ex->code() != rex::arch::Exception::Code::kAccessViolation ||
+      reports.fetch_add(1, std::memory_order_relaxed) >= 4) {
+    return false;
+  }
+  auto* runtime = rex::Runtime::instance();
+  auto* memory = runtime ? runtime->memory() : nullptr;
+  const uint64_t membase = memory ? reinterpret_cast<uint64_t>(memory->virtual_membase()) : 0;
+  const uint64_t address = ex->fault_address();
+  const bool guest = membase && address - membase <= uint64_t(UINT32_MAX);
+  __android_log_print(ANDROID_LOG_ERROR, "LibertyRecomp",
+                      "crash-context: fault=%llx guest=%s%08llx",
+                      static_cast<unsigned long long>(address), guest ? "" : "not-guest ",
+                      static_cast<unsigned long long>(guest ? address - membase : 0));
+  if (auto* state = rex::runtime::ThreadState::Get()) {
+    const PPCContext& c = *state->context();
+    // Registers the recompiler keeps in locals are not up to date here.
+    __android_log_print(
+        ANDROID_LOG_ERROR, "LibertyRecomp",
+        "crash-context: lr=%08x r3=%08x r4=%08x r5=%08x r10=%08x r11=%08x r31=%08x",
+        static_cast<uint32_t>(c.lr), c.r3.u32, c.r4.u32, c.r5.u32, c.r10.u32, c.r11.u32,
+        c.r31.u32);
+    const decltype(c.r0)* guest_registers[32] = {
+        &c.r0,  &c.r1,  &c.r2,  &c.r3,  &c.r4,  &c.r5,  &c.r6,  &c.r7,
+        &c.r8,  &c.r9,  &c.r10, &c.r11, &c.r12, &c.r13, &c.r14, &c.r15,
+        &c.r16, &c.r17, &c.r18, &c.r19, &c.r20, &c.r21, &c.r22, &c.r23,
+        &c.r24, &c.r25, &c.r26, &c.r27, &c.r28, &c.r29, &c.r30, &c.r31};
+    for (int i = 0; i < 32; i += 8) {
+      __android_log_print(ANDROID_LOG_ERROR, "LibertyRecomp",
+                          "crash-context: guest r%d..r%d %08x %08x %08x %08x %08x %08x %08x %08x",
+                          i, i + 7, guest_registers[i]->u32, guest_registers[i + 1]->u32,
+                          guest_registers[i + 2]->u32, guest_registers[i + 3]->u32,
+                          guest_registers[i + 4]->u32, guest_registers[i + 5]->u32,
+                          guest_registers[i + 6]->u32, guest_registers[i + 7]->u32);
+    }
+  }
+#if defined(__aarch64__)
+  // The instruction that faulted and the processor's own registers: they name
+  // the bad pointer even where the guest registers above are out of date.
+  if (const auto* host = ex->thread_context()) {
+    const auto* code = reinterpret_cast<const uint32_t*>(ex->pc());
+    // Not the words before pc: pc may be the first word of a mapping.
+    __android_log_print(ANDROID_LOG_ERROR, "LibertyRecomp",
+                        "crash-context: pc=%llx instruction=%08x next=%08x",
+                        static_cast<unsigned long long>(ex->pc()), code[0], code[1]);
+    for (int i = 0; i < 31; i += 4) {
+      __android_log_print(
+          ANDROID_LOG_ERROR, "LibertyRecomp", "crash-context: x%d.. %llx %llx %llx %llx", i,
+          static_cast<unsigned long long>(host->x[i]),
+          static_cast<unsigned long long>(i + 1 < 31 ? host->x[i + 1] : 0),
+          static_cast<unsigned long long>(i + 2 < 31 ? host->x[i + 2] : 0),
+          static_cast<unsigned long long>(i + 3 < 31 ? host->x[i + 3] : 0));
+    }
+  }
+#endif
+  return false;
+}
+
+// Installed from a guarded function, so the runtime's own handlers come first
+// and keep their faults.
+void InstallCrashContextReport() {
+  static std::once_flag once;
+  std::call_once(once, [] { rex::arch::ExceptionHandler::Install(ReportCrashContext, nullptr); });
 }
 
 }  // namespace
@@ -140,7 +261,8 @@ extern "C" void sub_8296E310(PPCContext& ctx, uint8_t* base) {
 // lead to mapped memory is skipped; the next frame walks the table again.
 extern "C" void sub_82477E30(PPCContext& ctx, uint8_t* base) {
   const uint32_t child = ctx.r3.u32;
-  if (!REXCVAR_GET(gta4_stale_object_guard) || Readable(child + 52, 8)) {
+  if (!REXCVAR_GET(gta4_stale_object_guard) ||
+      (Readable(child + 52, 8) && ItemCountUsable(base, child))) {
     __imp__sub_82477E30(ctx, base);
     return;
   }
@@ -150,4 +272,50 @@ extern "C" void sub_82477E30(PPCContext& ctx, uint8_t* base) {
                         "stale-object-guard: #%llu sub_82477E30 child=%08X",
                         static_cast<unsigned long long>(count), child);
   }
+}
+
+// Entity update -> animation blend weights. On 2026-12-28 06:46 one thread
+// faulted under this function and another inside sub_82977FC8 in the same
+// millisecond, both on an object's animation data.
+extern "C" void sub_8296C0C8(PPCContext& ctx, uint8_t* base) {
+  InstallCrashContextReport();
+  const uint32_t owner = ctx.r3.u32;
+  if (!REXCVAR_GET(gta4_stale_object_guard) || AnimationBlendUsable(base, owner)) {
+    __imp__sub_8296C0C8(ctx, base);
+    return;
+  }
+  CountSkip("sub_8296C0C8 bad animation slot");
+  // The function clears this vector on every path.
+  if (Readable(owner + 112, 16)) {
+    for (uint32_t i = 0; i < 4; ++i) REX_STORE_U32(((owner + 112) & ~15u) + i * 4, 0);
+  }
+}
+
+extern "C" void sub_82977FC8(PPCContext& ctx, uint8_t* base) {
+  if (!REXCVAR_GET(gta4_stale_object_guard) ||
+      AnimationLookupUsable(base, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32)) {
+    __imp__sub_82977FC8(ctx, base);
+    return;
+  }
+  CountSkip("sub_82977FC8 bad animation data");
+  ctx.r3.u64 = 0;  // What the function returns for a null output.
+}
+
+// On 2026-12-30 07:33 a thread faulted in sub_8296B0E8, called for each list
+// item by sub_8296E638. The likeliest reading is a count that was not a count.
+extern "C" void sub_8296E638(PPCContext& ctx, uint8_t* base) {
+  if (!REXCVAR_GET(gta4_stale_object_guard) || ItemCountUsable(base, ctx.r3.u32)) {
+    __imp__sub_8296E638(ctx, base);
+    return;
+  }
+  CountSkip("sub_8296E638 bad item count");
+}
+
+// One list item. Also covers an item pointer that is bad for another reason.
+extern "C" void sub_8296B0E8(PPCContext& ctx, uint8_t* base) {
+  if (!REXCVAR_GET(gta4_stale_object_guard) || Readable(ctx.r3.u32, 176)) {
+    __imp__sub_8296B0E8(ctx, base);
+    return;
+  }
+  CountSkip("sub_8296B0E8 bad item");
 }

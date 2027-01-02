@@ -24,6 +24,7 @@
 #include <pthread.h>
 #endif
 
+#include <rex/audio/wait_trace.h>
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/dbg.h>
@@ -476,6 +477,7 @@ std::string TakeYieldCountSummary(size_t max_threads) {
 
 u32 NtYieldExecution_entry() {
   CurrentYieldCounter().yields.fetch_add(1, std::memory_order_relaxed);
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kYield);
   rex::thread::MaybeYield();
   return X_STATUS_SUCCESS;
 }
@@ -1056,6 +1058,8 @@ uint32_t xeKeKfAcquireSpinLock(PPCContext* ctx, X_KSPINLOCK* lock, bool change_i
   const uint32_t self = rex::byte_swap(pcr_addr);
   assert_true(lock->prcb_of_owner.value != self);  // self-deadlock detection
   if (rex::thread::atomic_cas(0u, self, &lock->prcb_of_owner.value)) return old_irql;
+  // Only a contended lock is worth timing: the sound threads take hundreds a round.
+  rex::audio::wait_trace::Scope scope(rex::audio::wait_trace::Kind::kSpinLock);
   // Guest spinlocks guard a few dozen instructions, and the owner runs on
   // another core: watching the lock word for a while usually gets it without
   // a trip through the scheduler (sched_yield costs microseconds and can hand

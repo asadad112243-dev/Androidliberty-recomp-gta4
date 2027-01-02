@@ -132,11 +132,14 @@ void ConvertTexelDXT3AToDXT3(xenos::Endian endian, void* output, const void* inp
 // produce what sampling the BC1/BC2/BC3 image would: R8G8B8A8 texels in a 4x4
 // block, with `length` the output row pitch in bytes.
 
-static void DecodeBC1Colors(const uint8_t* block, bool three_color_mode_allowed,
-                            uint8_t* output, size_t output_pitch) {
+// The four colors of a BC1 color block as R8G8B8A8 bytes in memory order.
+// These run for every block of every DXT texture on such GPUs, so each texel is
+// a lookup of a whole palette entry rather than a byte-wise copy.
+static void BuildBC1Palette(const uint8_t* block, bool three_color_mode_allowed,
+                            uint32_t (&palette)[4]) {
   const uint32_t c0 = uint32_t(block[0]) | (uint32_t(block[1]) << 8);
   const uint32_t c1 = uint32_t(block[2]) | (uint32_t(block[3]) << 8);
-  uint8_t palette[4][4];
+  uint8_t bytes[4][4];
   auto expand = [](uint32_t color, uint8_t* rgba) {
     const uint32_t r = (color >> 11) & 31, g = (color >> 5) & 63, b = color & 31;
     rgba[0] = uint8_t((r << 3) | (r >> 2));
@@ -144,34 +147,42 @@ static void DecodeBC1Colors(const uint8_t* block, bool three_color_mode_allowed,
     rgba[2] = uint8_t((b << 3) | (b >> 2));
     rgba[3] = UINT8_MAX;
   };
-  expand(c0, palette[0]);
-  expand(c1, palette[1]);
+  expand(c0, bytes[0]);
+  expand(c1, bytes[1]);
   if (c0 > c1 || !three_color_mode_allowed) {
     for (uint32_t i = 0; i < 3; ++i) {
-      palette[2][i] = uint8_t((2 * uint32_t(palette[0][i]) + palette[1][i] + 1) / 3);
-      palette[3][i] = uint8_t((uint32_t(palette[0][i]) + 2 * palette[1][i] + 1) / 3);
+      bytes[2][i] = uint8_t((2 * uint32_t(bytes[0][i]) + bytes[1][i] + 1) / 3);
+      bytes[3][i] = uint8_t((uint32_t(bytes[0][i]) + 2 * bytes[1][i] + 1) / 3);
     }
-    palette[2][3] = palette[3][3] = UINT8_MAX;
+    bytes[2][3] = bytes[3][3] = UINT8_MAX;
   } else {
     for (uint32_t i = 0; i < 3; ++i) {
-      palette[2][i] = uint8_t((uint32_t(palette[0][i]) + palette[1][i]) / 2);
+      bytes[2][i] = uint8_t((uint32_t(bytes[0][i]) + bytes[1][i]) / 2);
     }
-    palette[2][3] = UINT8_MAX;
-    std::memset(palette[3], 0, 4);
+    bytes[2][3] = UINT8_MAX;
+    std::memset(bytes[3], 0, 4);
   }
-  const uint32_t selectors = uint32_t(block[4]) | (uint32_t(block[5]) << 8) |
-                             (uint32_t(block[6]) << 16) | (uint32_t(block[7]) << 24);
-  for (uint32_t pixel = 0; pixel < 16; ++pixel) {
-    const uint32_t selector = (selectors >> (pixel * 2)) & 3;
-    std::memcpy(output + (pixel >> 2) * output_pitch + (pixel & 3) * 4, palette[selector], 4);
-  }
+  std::memcpy(palette, bytes, sizeof(palette));
+}
+
+static uint32_t BC1Selectors(const uint8_t* block) {
+  return uint32_t(block[4]) | (uint32_t(block[5]) << 8) | (uint32_t(block[6]) << 16) |
+         (uint32_t(block[7]) << 24);
 }
 
 void ConvertTexelDXT1ToR8G8B8A8(xenos::Endian endian, void* output, const void* input,
                                 size_t length) {
   uint8_t block[8];
   CopySwapBlock(endian, block, input, sizeof(block));
-  DecodeBC1Colors(block, true, static_cast<uint8_t*>(output), length);
+  uint32_t palette[4];
+  BuildBC1Palette(block, true, palette);
+  uint32_t selectors = BC1Selectors(block);
+  auto* output_bytes = static_cast<uint8_t*>(output);
+  for (uint32_t y = 0; y < 4; ++y, selectors >>= 8, output_bytes += length) {
+    const uint32_t row[4] = {palette[selectors & 3], palette[(selectors >> 2) & 3],
+                             palette[(selectors >> 4) & 3], palette[(selectors >> 6) & 3]};
+    std::memcpy(output_bytes, row, sizeof(row));
+  }
 }
 
 void ConvertTexelDXT1ToA1R5G5B5(xenos::Endian endian, void* output, const void* input,
@@ -180,14 +191,38 @@ void ConvertTexelDXT1ToA1R5G5B5(xenos::Endian endian, void* output, const void* 
   // almost all of it (green loses its lowest bit) at half the RGBA8 size.
   uint8_t block[8];
   CopySwapBlock(endian, block, input, sizeof(block));
-  uint8_t rgba[4 * 16];
-  DecodeBC1Colors(block, true, rgba, 4 * 4);
+  uint32_t palette[4];
+  BuildBC1Palette(block, true, palette);
+  uint16_t packed[4];
+  for (uint32_t i = 0; i < 4; ++i) {
+    uint8_t texel[4];
+    std::memcpy(texel, &palette[i], 4);
+    packed[i] = uint16_t((texel[3] ? 0x8000u : 0u) | (uint32_t(texel[0] >> 3) << 10) |
+                         (uint32_t(texel[1] >> 3) << 5) | uint32_t(texel[2] >> 3));
+  }
+  uint32_t selectors = BC1Selectors(block);
   auto* output_bytes = static_cast<uint8_t*>(output);
-  for (uint32_t pixel = 0; pixel < 16; ++pixel) {
-    const uint8_t* texel = rgba + pixel * 4;
-    const uint16_t packed = uint16_t((texel[3] ? 0x8000u : 0u) | (uint32_t(texel[0] >> 3) << 10) |
-                                     (uint32_t(texel[1] >> 3) << 5) | uint32_t(texel[2] >> 3));
-    std::memcpy(output_bytes + (pixel >> 2) * length + (pixel & 3) * 2, &packed, 2);
+  for (uint32_t y = 0; y < 4; ++y, selectors >>= 8, output_bytes += length) {
+    const uint16_t row[4] = {packed[selectors & 3], packed[(selectors >> 2) & 3],
+                             packed[(selectors >> 4) & 3], packed[(selectors >> 6) & 3]};
+    std::memcpy(output_bytes, row, sizeof(row));
+  }
+}
+
+// Writes the color half of a BC2/BC3 block, taking each texel's alpha from
+// `alpha` (row-major, 16 entries).
+static void WriteBCColorsWithAlpha(const uint8_t* color_block, const uint8_t (&alpha)[16],
+                                   uint8_t* output, size_t output_pitch) {
+  uint32_t palette[4];
+  BuildBC1Palette(color_block, false, palette);
+  uint32_t selectors = BC1Selectors(color_block);
+  for (uint32_t y = 0; y < 4; ++y, output += output_pitch) {
+    uint8_t row[16];
+    for (uint32_t x = 0; x < 4; ++x, selectors >>= 2) {
+      std::memcpy(row + x * 4, &palette[selectors & 3], 4);
+      row[x * 4 + 3] = alpha[y * 4 + x];
+    }
+    std::memcpy(output, row, sizeof(row));
   }
 }
 
@@ -195,22 +230,21 @@ void ConvertTexelDXT2_3ToR8G8B8A8(xenos::Endian endian, void* output, const void
                                   size_t length) {
   uint8_t block[16];
   CopySwapBlock(endian, block, input, sizeof(block));
-  auto* output_bytes = static_cast<uint8_t*>(output);
-  DecodeBC1Colors(block + 8, false, output_bytes, length);
+  uint8_t alpha[16];
   for (uint32_t pixel = 0; pixel < 16; ++pixel) {
-    const uint32_t alpha = (block[pixel >> 1] >> ((pixel & 1) * 4)) & 15;
-    output_bytes[(pixel >> 2) * length + (pixel & 3) * 4 + 3] = uint8_t(alpha * 17);
+    alpha[pixel] = uint8_t(((block[pixel >> 1] >> ((pixel & 1) * 4)) & 15) * 17);
   }
+  WriteBCColorsWithAlpha(block + 8, alpha, static_cast<uint8_t*>(output), length);
 }
 
 void ConvertTexelDXT4_5ToR8G8B8A8(xenos::Endian endian, void* output, const void* input,
                                   size_t length) {
   uint8_t block[16];
   CopySwapBlock(endian, block, input, sizeof(block));
-  auto* output_bytes = static_cast<uint8_t*>(output);
-  DecodeBC1Colors(block + 8, false, output_bytes, length);
   // The alpha half is already swapped, so decode it as little-endian.
-  ConvertTexelBC4ToR8(xenos::Endian::kNone, output_bytes, block, length, 3, 4);
+  uint8_t alpha[16];
+  ConvertTexelBC4ToR8(xenos::Endian::kNone, alpha, block, 4, 0, 1);
+  WriteBCColorsWithAlpha(block + 8, alpha, static_cast<uint8_t*>(output), length);
 }
 
 void ConvertTexelDXT3AToR8G8B8A8(xenos::Endian endian, void* output, const void* input,

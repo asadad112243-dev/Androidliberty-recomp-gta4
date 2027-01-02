@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <mutex>
 #include <queue>
 #include <stack>
@@ -55,6 +56,8 @@ class SDLAudioDriver : public AudioDriver {
   std::queue<float*> frames_queued_ = {};
   std::stack<float*> frames_unused_ = {};
   std::mutex frames_mutex_ = {};
+  // Read and written with the SDL stream locked (callback and Flush).
+  std::chrono::steady_clock::time_point last_callback_{};
 };
 
 }  // namespace rex::audio::sdl

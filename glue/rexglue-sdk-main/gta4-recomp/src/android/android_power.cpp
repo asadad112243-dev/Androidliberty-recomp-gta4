@@ -21,10 +21,12 @@
 // without them the hints are skipped.
 #include <dirent.h>
 #include <dlfcn.h>
+#include <jni.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -48,6 +50,9 @@ REXCVAR_DEFINE_DOUBLE(android_perf_hint_target_ms, 30.0, "GTA IV/Performance",
                       "Work time per frame the performance hint asks for (a margin below the "
                       "33.3 ms of 30 FPS)")
     .range(8.0, 33.0);
+REXCVAR_DEFINE_BOOL(android_perf_hint_boost, false, "GTA IV/Performance",
+                    "While frames take longer than 1/30 s, report the whole frame time to the "
+                    "performance hint API so the system raises the clocks");
 REXCVAR_DEFINE_BOOL(android_thermal_guard, false, "GTA IV/Performance",
                     "Lower the draw distance when Android forecasts thermal throttling and "
                     "restore it after the device has cooled down");
@@ -61,6 +66,31 @@ REXCVAR_DEFINE_DOUBLE(android_thermal_guard_cool_c, 68.0, "GTA IV/Performance",
     .range(40.0, 100.0);
 
 REXCVAR_DECLARE(double, gta4_draw_distance_scale);
+
+extern std::atomic<uint64_t> g_liberty_render_extent;  // gta4_native_hooks.cpp
+
+// PerformanceHud.nativeStats(): {frames per second x10, render width, height,
+// then per frame in ms x10: draw thread total, its processor time, its GPU wait,
+// its screen wait, its GPU send wait, and the GPU's own time}.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_libertyrecomp_PerformanceHud_nativeStats(JNIEnv* env, jclass) {
+  const uint64_t extent = g_liberty_render_extent.load(std::memory_order_relaxed);
+  const auto flag = [](const char* name) {
+    return jint(std::strtoul(rex::cvar::GetFlagByName(name).c_str(), nullptr, 10));
+  };
+  const jint values[9] = {flag("gta4_hud_fps_x10"),
+                          jint(extent >> 48),
+                          jint((extent >> 32) & 0xFFFF),
+                          flag("gta4_hud_draw_total_x10"),
+                          flag("gta4_hud_draw_cpu_x10"),
+                          flag("gta4_hud_gpu_wait_x10"),
+                          flag("gta4_hud_screen_wait_x10"),
+                          flag("gta4_hud_submit_wait_x10"),
+                          flag("gta4_hud_gpu_busy_x10")};
+  jintArray result = env->NewIntArray(9);
+  if (result) env->SetIntArrayRegion(result, 0, 9, values);
+  return result;
+}
 
 namespace {
 
@@ -206,6 +236,14 @@ void PowerLoop() {
   float headroom = __builtin_nanf("");
   float gpu_temperature = __builtin_nanf("");
   double guard_saved_scale = 0.0;  // the draw distance the guard lowered; 0 = not lowered
+  double guard_lowered_scale = 0.0;  // what the guard set it to
+  // Puts the old draw distance back, unless the player has chosen another one
+  // since the guard lowered it.
+  const auto restore_draw_distance = [&] {
+    if (std::abs(REXCVAR_GET(gta4_draw_distance_scale) - guard_lowered_scale) < 0.001)
+      rex::cvar::SetFlagByName("gta4_draw_distance_scale", std::to_string(guard_saved_scale));
+    guard_saved_scale = 0.0;
+  };
   double reported_sum_ms = 0.0;
   uint32_t reported = 0;
 
@@ -249,21 +287,23 @@ void PowerLoop() {
         if (REXCVAR_GET(android_thermal_guard) && (hot || cool || guard_saved_scale)) {
           if (!guard_saved_scale && hot) {
             guard_saved_scale = REXCVAR_GET(gta4_draw_distance_scale);
-            const double lowered = std::max(0.5, guard_saved_scale * 0.7);
+            // Never above the current value: it can already be under 0.5.
+            const double lowered =
+                std::min(guard_saved_scale, std::max(0.5, guard_saved_scale * 0.7));
+            guard_lowered_scale = lowered;
             rex::cvar::SetFlagByName("gta4_draw_distance_scale", std::to_string(lowered));
             __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                                 "thermal-guard: headroom %.2f gpu %.1fC, draw distance %.2f -> %.2f",
                                 headroom, gpu_temperature, guard_saved_scale, lowered);
           } else if (guard_saved_scale && cool) {
-            rex::cvar::SetFlagByName("gta4_draw_distance_scale", std::to_string(guard_saved_scale));
+            restore_draw_distance();
             __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                                "thermal-guard: headroom %.2f gpu %.1fC, draw distance restored to %.2f",
-                                headroom, gpu_temperature, guard_saved_scale);
-            guard_saved_scale = 0.0;
+                                "thermal-guard: headroom %.2f gpu %.1fC, cooled, draw distance %.2f",
+                                headroom, gpu_temperature,
+                                double(REXCVAR_GET(gta4_draw_distance_scale)));
           }
         } else if (guard_saved_scale && !REXCVAR_GET(android_thermal_guard)) {
-          rex::cvar::SetFlagByName("gta4_draw_distance_scale", std::to_string(guard_saved_scale));
-          guard_saved_scale = 0.0;
+          restore_draw_distance();
         }
       }
     }
@@ -282,6 +322,15 @@ void PowerLoop() {
         thread_times[i] = time;
       }
       if (work > 0) {
+        // The work is measured per 33 ms tick, not per frame: a 100 ms frame
+        // still reads as about 20 ms of work, which tells the system it may
+        // lower the clocks. While frames are late, report the frame time.
+        if (REXCVAR_GET(android_perf_hint_boost)) {
+          const uint64_t fps_x10 = std::strtoul(
+              rex::cvar::GetFlagByName("gta4_hud_fps_x10").c_str(), nullptr, 10);
+          if (fps_x10 && fps_x10 < 280)
+            work = std::max(work, int64_t(10'000'000'000ull / fps_x10));
+        }
         api.report_actual(session, work);
         reported_sum_ms += double(work) / 1e6;
         ++reported;
@@ -293,9 +342,10 @@ void PowerLoop() {
       std::string ids;
       for (pid_t tid : threads) ids += (ids.empty() ? "" : ",") + std::to_string(tid);
       __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                          "power: headroom=%.2f gpu=%.1fC hint=%s work=%.1fms/target %.1fms "
+                          "power: headroom=%.2f gpu=%.1fC hint=%s boost=%s work=%.1fms/target %.1fms "
                           "threads=%s%s",
                           headroom, gpu_temperature, session ? "on" : "off",
+                          REXCVAR_GET(android_perf_hint_boost) ? "on" : "off",
                           reported ? reported_sum_ms / reported : 0.0, double(target_ns) / 1e6,
                           ids.c_str(), guard_saved_scale ? " guard=lowered" : "");
       reported_sum_ms = 0.0;
